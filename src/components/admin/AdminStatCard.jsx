@@ -47,13 +47,13 @@ export default function AdminStatCard({
 
   const fmt =
     format === 'money'
-      ? `KES ${display.toLocaleString()}`
+      ? `KSH. ${display.toLocaleString()}`
       : format === 'compact'
         ? display >= 1e6
-          ? `KES ${(display / 1e6).toFixed(1)}M`
+          ? `KSH. ${(display / 1e6).toFixed(1)}M`
           : display >= 1e3
-            ? `KES ${Math.round(display / 1e3)}k`
-            : `KES ${display.toLocaleString()}`
+            ? `KSH. ${Math.round(display / 1e3)}k`
+            : `KSH. ${display.toLocaleString()}`
         : display.toLocaleString()
 
   const a = ACCENTS[accent] || ACCENTS.gold

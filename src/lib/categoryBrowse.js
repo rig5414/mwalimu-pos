@@ -29,6 +29,12 @@ export function buildTreeBreadcrumbs(catTree, pathIds = []) {
 function stockMatchesNode(row, node) {
   if (!node) return false
   if (row.category_id === node.id) return true
+  const descendants = [...(node.children || [])]
+  while (descendants.length) {
+    const descendant = descendants.pop()
+    if (row.category_id === descendant.id) return true
+    descendants.push(...(descendant.children || []))
+  }
   const nodePath = node.path || []
   const rowPath = row.category_path || []
   if (!nodePath.length || !rowPath.length) return false
@@ -92,5 +98,15 @@ export function computeTreeBrowseState(stock, pathIds, catTree, search) {
     }
   })
 
-  return { viewType: 'folders', currentLevelItems: folders, breadcrumbs }
+  const directVariants = currentNode
+    ? (stock || [])
+        .filter((row) => row.category_id === currentNode.id)
+        .map((row) => ({ ...row, isVariant: true }))
+    : []
+
+  return {
+    viewType: directVariants.length ? 'mixed' : 'folders',
+    currentLevelItems: [...folders, ...directVariants],
+    breadcrumbs,
+  }
 }

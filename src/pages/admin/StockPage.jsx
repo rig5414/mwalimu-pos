@@ -17,8 +17,8 @@ export default function StockPageAdmin() {
   useEffect(() => {
     if (!window.api) return
     Promise.all([
-      window.api.stock.getAll(),
-      window.api.categories?.getBrowseTree?.() || Promise.resolve({ ok: false }),
+      window.api.stock.getAll({ include_inactive: true }),
+      window.api.categories?.getBrowseTree?.({ include_inactive: true }) || Promise.resolve({ ok: false }),
     ]).then(([stockRes, catRes]) => {
       if (stockRes.ok) setStock(stockRes.data || [])
       if (catRes?.ok) setCatTree(catRes.data || [])
@@ -68,6 +68,66 @@ export default function StockPageAdmin() {
 
   const openFolder = (folder) => {
     setPathIds((prev) => [...prev, folder.id])
+  }
+
+  const renderVariant = (item) => {
+    const level = stockLevel(item.stock_qty)
+    return (
+      <div key={item.id} className="admin-glass-panel p-4 flex flex-col justify-between min-h-[160px]">
+        <div>
+          <div className="flex items-start justify-between gap-2">
+            <p className="font-bold text-sm text-white mb-0.5">{item.product_name}</p>
+            {item.is_active === 0 && <span className="admin-badge admin-badge-warning">Inactive</span>}
+          </div>
+          <p className="text-xs mb-1" style={{ color: posTheme.textMuted }}>
+            {(item.category_path || []).join(' › ')}
+          </p>
+          <p className="text-xs mb-3 flex items-center gap-1.5" style={{ color: posTheme.textSecondary }}>
+            {item.color && (
+              <>
+                <span
+                  className="w-2.5 h-2.5 rounded-full border border-white/20"
+                  style={{ backgroundColor: item.color_hex || '#ccc' }}
+                />
+                {item.color} ·
+              </>
+            )}
+            Size {item.size || '—'}
+          </p>
+        </div>
+        <div>
+          <div className="h-1.5 rounded-full overflow-hidden mb-1.5" style={{ background: 'rgba(255,255,255,0.08)' }}>
+            <div
+              className={`h-full rounded-full ${level === 'badge-success' ? 'bg-green-500' : level === 'badge-warning' ? 'bg-orange-400' : 'bg-red-400'}`}
+              style={{ width: `${Math.min(100, (item.stock_qty / 50) * 100)}%` }}
+            />
+          </div>
+          <p className={`text-xs font-semibold admin-badge inline-flex mb-3 ${level}`}>{item.stock_qty} units</p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setModal({ type: 'add', item })
+                setQty(10)
+              }}
+              className="flex-1 py-2 rounded-lg text-sm font-semibold cursor-pointer pos-btn-gold"
+            >
+              + Add
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setModal({ type: 'remove', item })
+                setQty(1)
+              }}
+              className="flex-1 py-2 rounded-lg text-sm font-semibold cursor-pointer admin-cat-action admin-cat-action--danger"
+            >
+              − Remove
+            </button>
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -124,15 +184,16 @@ export default function StockPageAdmin() {
         </div>
       )}
 
-      {viewType === 'folders' && (
+      {(viewType === 'folders' || viewType === 'mixed') && (
         <div className="grid gap-3 admin-fade-in" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
-          {currentLevelItems.map((folder) => {
-            const level = stockLevel(folder.total_qty)
+          {currentLevelItems.map((item) => {
+            if (item.isVariant) return renderVariant(item)
+            const level = stockLevel(item.total_qty)
             return (
               <button
-                key={folder.id}
+                key={item.id}
                 type="button"
-                onClick={() => openFolder(folder)}
+                onClick={() => openFolder(item)}
                 className="admin-glass-panel text-left p-4 cursor-pointer transition-all hover:border-[rgba(232,160,32,0.35)] group flex flex-col justify-between min-h-[140px]"
               >
                 <div>
@@ -140,22 +201,22 @@ export default function StockPageAdmin() {
                     className="w-10 h-10 rounded-lg flex items-center justify-center mb-3 text-xl"
                     style={{ background: 'rgba(255,255,255,0.08)' }}
                   >
-                    {folder.icon || '📁'}
+                    {item.icon || '📁'}
                   </div>
-                  <p className="font-bold text-sm text-white mb-0.5 line-clamp-2">{folder.name}</p>
+                  <p className="font-bold text-sm text-white mb-0.5 line-clamp-2">{item.name}</p>
                   <p className="text-xs mb-3" style={{ color: posTheme.textMuted }}>
-                    {folder.itemsCount} variant{folder.itemsCount === 1 ? '' : 's'}
-                    {folder.is_leaf ? ' · leaf' : ''}
+                    {item.itemsCount} variant{item.itemsCount === 1 ? '' : 's'}
+                    {item.is_leaf ? ' · leaf' : ''}
                   </p>
                 </div>
                 <div>
                   <div className="h-1.5 rounded-full overflow-hidden mb-1.5" style={{ background: 'rgba(255,255,255,0.08)' }}>
                     <div
                       className={`h-full rounded-full ${level === 'badge-success' ? 'bg-green-500' : level === 'badge-warning' ? 'bg-orange-400' : 'bg-red-400'}`}
-                      style={{ width: `${Math.min(100, (folder.total_qty / 50) * 100)}%` }}
+                      style={{ width: `${Math.min(100, (item.total_qty / 50) * 100)}%` }}
                     />
                   </div>
-                  <p className={`text-xs font-semibold admin-badge inline-flex ${level}`}>{folder.total_qty} units</p>
+                  <p className={`text-xs font-semibold admin-badge inline-flex ${level}`}>{item.total_qty} units</p>
                 </div>
               </button>
             )
@@ -170,65 +231,12 @@ export default function StockPageAdmin() {
 
       {viewType === 'variants' && (
         <div className="grid gap-3 admin-fade-in" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
-          {currentLevelItems.map((item) => {
-            const level = stockLevel(item.stock_qty)
-            return (
-              <div key={item.id} className="admin-glass-panel p-4 flex flex-col justify-between min-h-[160px]">
-                <div>
-                  <p className="font-bold text-sm text-white mb-0.5">{item.product_name}</p>
-                  <p className="text-xs mb-1" style={{ color: posTheme.textMuted }}>
-                    {(item.category_path || []).join(' › ')}
-                  </p>
-                  <p className="text-xs mb-3 flex items-center gap-1.5" style={{ color: posTheme.textSecondary }}>
-                    {item.color && (
-                      <>
-                        <span
-                          className="w-2.5 h-2.5 rounded-full border border-white/20"
-                          style={{ backgroundColor: item.color_hex || '#ccc' }}
-                        />
-                        {item.color} ·
-                      </>
-                    )}
-                    Size {item.size || '—'}
-                  </p>
-                </div>
-                <div>
-                  <div className="h-1.5 rounded-full overflow-hidden mb-1.5" style={{ background: 'rgba(255,255,255,0.08)' }}>
-                    <div
-                      className={`h-full rounded-full ${level === 'badge-success' ? 'bg-green-500' : level === 'badge-warning' ? 'bg-orange-400' : 'bg-red-400'}`}
-                      style={{ width: `${Math.min(100, (item.stock_qty / 50) * 100)}%` }}
-                    />
-                  </div>
-                  <p className={`text-xs font-semibold admin-badge inline-flex mb-3 ${level}`}>{item.stock_qty} units</p>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModal({ type: 'add', item })
-                        setQty(10)
-                      }}
-                      className="flex-1 py-2 rounded-lg text-sm font-semibold cursor-pointer pos-btn-gold"
-                    >
-                      + Add
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModal({ type: 'remove', item })
-                        setQty(1)
-                      }}
-                      className="flex-1 py-2 rounded-lg text-sm font-semibold cursor-pointer admin-cat-action admin-cat-action--danger"
-                    >
-                      − Remove
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )
-          })}
+          {currentLevelItems.map(renderVariant)}
           {currentLevelItems.length === 0 && (
             <div className="col-span-full admin-glass-panel p-10 text-center text-sm" style={{ color: posTheme.textMuted }}>
-              {search.trim() ? 'No variants match your search.' : 'No stock at this category level.'}
+              {search.trim()
+                ? 'No variants match your search.'
+                : 'No variants exist in this category yet. Add a variant from Products; zero-stock variants are listed here.'}
             </div>
           )}
         </div>

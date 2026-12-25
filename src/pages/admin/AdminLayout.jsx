@@ -10,6 +10,7 @@ const NAV = [
   { to: '/admin/products', icon: '🏷️', label: 'Products' },
   { to: '/admin/categories', icon: '📂', label: 'Categories' },
   { to: '/admin/users', icon: '👥', label: 'Users' },
+  { to: '/admin/configuration', icon: '⚙️', label: 'Configuration' },
 ]
 
 export default function AdminLayout() {

@@ -116,7 +116,7 @@ export default function POSPage() {
         barcodeTimerRef.current = null
         const variant = resolveBarcodeVariant(barcode)
         if (variant && Number(variant.stock_qty) > 0) {
-          addItem({ variantId: variant.id, productName: variant.product_name, color: variant.color, size: variant.size, price: variant.price, icon: variant.icon || '📦', qty: 1 })
+          addItem({ variantId: variant.id, productName: variant.product_name, color: variant.color, size: variant.size, price: variant.price, minimumSalePrice: variant.minimum_sale_price, icon: variant.icon || '📦', qty: 1 })
           toast.success(`Added 1 ${variant.product_name} to cart`)
         } else if (!variant) {
           toast.warning(`Item with barcode "${barcode}" not found`)
@@ -144,9 +144,65 @@ export default function POSPage() {
   const folderMin  = dense ? 'minmax(155px, 1fr)' : 'minmax(195px, 1fr)'
   const variantMin = dense ? 'minmax(175px, 1fr)' : 'minmax(230px, 1fr)'
 
+  const renderVariantCard = (item) => {
+    const level = stockLevel(item.stock_qty)
+    const outOfStock = item.stock_qty === 0
+    const pinned = favoriteIds.has(item.id)
+    const low = item.stock_qty > 0 && item.stock_qty <= 5
+    const pathLine = getDisplayBreadcrumb(item)
+    return (
+      <div
+        key={item.id}
+        role="button"
+        tabIndex={0}
+        onClick={() => { if (!outOfStock) addVariantToCart(item) }}
+        onKeyDown={(event) => event.key === 'Enter' && !outOfStock && addVariantToCart(item)}
+        className="pos-variant-card"
+        style={{ ...s.variantCard, ...(outOfStock ? s.variantOos : {}) }}
+      >
+        <button
+          type="button"
+          title={pinned ? 'Remove from favorites' : 'Pin to favorites'}
+          onClick={(event) => toggleFavorite(event, item)}
+          style={{ ...s.starBtn, color: pinned ? posTheme.gold : posTheme.textMuted }}
+        >
+          {pinned ? '★' : '☆'}
+        </button>
+        {!dense && (
+          <span style={{ ...s.stockBadge, ...(low ? s.stockBadgeLow : s.stockBadgeOk) }}>
+            {low ? 'Low stock' : 'In stock'}
+          </span>
+        )}
+        <div style={dense ? {} : { marginTop: '1.5rem' }}>
+          <div style={s.variantTopRow}>
+            <p style={s.variantName}>{item.product_name}</p>
+            <span style={{ fontSize: '1.25rem' }}>{item.icon || '📦'}</span>
+          </div>
+          <p style={s.variantPath} title={pathLine}>{pathLine}</p>
+          <p style={s.variantAttrs}>
+            {item.color && (
+              <>
+                <span style={{ ...s.colorDot, background: item.color_hex || '#888' }} />
+                {item.color} ·{' '}
+              </>
+            )}
+            Size {item.size}
+          </p>
+          <p style={s.variantPrice}>KES {item.price?.toLocaleString()}</p>
+        </div>
+        <div>
+          <div style={s.stockBarTrack}>
+            <div style={{ ...s.stockBarFill, width: `${level.pct}%`, background: level.barColor }} />
+          </div>
+          <p style={{ ...s.stockLabel, color: level.color }}>{level.label}</p>
+        </div>
+      </div>
+    )
+  }
+
   const addVariantToCart = (item) => {
     if (item.stock_qty === 0) return
-    addItem({ variantId: item.id, productName: item.product_name, color: item.color, size: item.size, price: item.price, icon: item.icon || '📦', qty: 1 })
+    addItem({ variantId: item.id, productName: item.product_name, color: item.color, size: item.size, price: item.price, minimumSalePrice: item.minimum_sale_price, icon: item.icon || '📦', qty: 1 })
     toast.success(`Added 1 ${item.product_name} to cart`)
   }
 
@@ -222,95 +278,38 @@ export default function POSPage() {
               <span style={{ fontSize: '3rem', marginBottom: '0.75rem' }}>📂</span>
               <p style={{ color: 'rgba(255,255,255,0.4)', fontSize: '0.9rem' }}>No items found</p>
             </div>
-          ) : viewType === 'folders' ? (
-            <div style={{ display: 'grid', gap: '0.85rem', gridTemplateColumns: `repeat(auto-fill, ${folderMin})` }}>
-              {currentLevelItems.map((folder) => {
-                const lvl = stockLevel(folder.total_qty)
+          ) : viewType === 'folders' || viewType === 'mixed' ? (
+            <div style={{ display: 'grid', gap: '0.85rem', gridTemplateColumns: `repeat(auto-fill, ${viewType === 'mixed' ? variantMin : folderMin})` }}>
+              {currentLevelItems.map((item) => {
+                if (item.isVariant) return renderVariantCard(item)
+                const lvl = stockLevel(item.total_qty)
                 return (
                   <div
-                    key={folder.id}
+                    key={item.id}
                     role="button"
                     tabIndex={0}
-                    onClick={() => setPath([...path, folder.id])}
-                    onKeyDown={(ev) => ev.key === 'Enter' && setPath([...path, folder.id])}
+                    onClick={() => setPath([...path, item.id])}
+                    onKeyDown={(ev) => ev.key === 'Enter' && setPath([...path, item.id])}
                     className="pos-folder-card"
                     style={s.folderCard}
                   >
                     <div style={s.folderAccent} />
                     <div style={s.folderIconWrap}>
-                      <CategoryIcon categoryId={folder.categoryId} fallbackEmoji={folder.icon} />
+                      <CategoryIcon categoryId={item.categoryId} fallbackEmoji={item.icon} />
                     </div>
-                    <p style={s.folderName}>{folder.name}</p>
-                    <p style={s.folderMeta}>{folder.itemsCount} {folder.itemsCount === 1 ? 'variant' : 'variants'}</p>
+                    <p style={s.folderName}>{item.name}</p>
+                    <p style={s.folderMeta}>{item.itemsCount} {item.itemsCount === 1 ? 'variant' : 'variants'}</p>
                     <div style={s.stockBarTrack}>
                       <div style={{ ...s.stockBarFill, width: `${lvl.pct}%`, background: lvl.barColor }} />
                     </div>
-                    <p style={{ ...s.stockLabel, color: lvl.color }}>{folder.total_qty} total units</p>
+                    <p style={{ ...s.stockLabel, color: lvl.color }}>{item.total_qty} total units</p>
                   </div>
                 )
               })}
             </div>
           ) : (
             <div style={{ display: 'grid', gap: '0.85rem', gridTemplateColumns: `repeat(auto-fill, ${variantMin})` }}>
-              {currentLevelItems.map((item) => {
-                const lvl        = stockLevel(item.stock_qty)
-                const outOfStock = item.stock_qty === 0
-                const pinned     = favoriteIds.has(item.id)
-                const low        = item.stock_qty > 0 && item.stock_qty <= 5
-                const pathLine   = getDisplayBreadcrumb(item)
-                return (
-                  <div
-                    key={item.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => { if (!outOfStock) addVariantToCart(item) }}
-                    onKeyDown={(ev) => ev.key === 'Enter' && !outOfStock && addVariantToCart(item)}
-                    className="pos-variant-card"
-                    style={{ ...s.variantCard, ...(outOfStock ? s.variantOos : {}) }}
-                  >
-                    {/* Fav star */}
-                    <button
-                      type="button"
-                      title={pinned ? 'Remove from favorites' : 'Pin to favorites'}
-                      onClick={(e) => toggleFavorite(e, item)}
-                      style={{ ...s.starBtn, color: pinned ? posTheme.gold : posTheme.textMuted }}
-                    >
-                      {pinned ? '★' : '☆'}
-                    </button>
-
-                    {/* Low stock badge */}
-                    {!dense && (
-                      <span style={{ ...s.stockBadge, ...(low ? s.stockBadgeLow : s.stockBadgeOk) }}>
-                        {low? 'Low stock' : 'In stock'}
-                      </span>
-                    )}
-                    <div style={dense ? {} : { marginTop: '1.5rem' }}>
-                      <div style={s.variantTopRow}>
-                        <p style={s.variantName}>{item.product_name}</p>
-                        <span style={{ fontSize: '1.25rem' }}>{item.icon || '📦'}</span>
-                      </div>
-                      <p style={s.variantPath} title={pathLine}>{pathLine}</p>
-                      <p style={s.variantAttrs}>
-                        {item.color && (
-                          <>
-                            <span style={{ ...s.colorDot, background: item.color_hex || '#888' }} />
-                            {item.color} ·{' '}
-                          </>
-                        )}
-                        Size {item.size}
-                      </p>
-                      <p style={s.variantPrice}>KES {item.price?.toLocaleString()}</p>
-                    </div>
-
-                    <div>
-                      <div style={s.stockBarTrack}>
-                        <div style={{ ...s.stockBarFill, width: `${lvl.pct}%`, background: lvl.barColor }} />
-                      </div>
-                      <p style={{ ...s.stockLabel, color: lvl.color }}>{lvl.label}</p>
-                    </div>
-                  </div>
-                )
-              })}
+              {currentLevelItems.map(renderVariantCard)}
             </div>
           )}
         </div>

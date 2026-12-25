@@ -7,8 +7,13 @@ export const useCartStore = create((set, get) => ({
   setCustomerName: (name) => set({ customerName: name }),
 
   addItem: (item) => {
-    // item: { variantId, productName, color, size, price, icon, stock }
     const key = `${item.variantId}`
+    const normalized = {
+      ...item,
+      price: Number(item.price),
+      listPrice: Number(item.listPrice ?? item.price),
+      minimumPrice: Number(item.minimumSalePrice ?? item.price),
+    }
     const existing = get().items.find(i => i.key === key)
     if (existing) {
       set(state => ({
@@ -17,7 +22,7 @@ export const useCartStore = create((set, get) => ({
         )
       }))
     } else {
-      set(state => ({ items: [...state.items, { ...item, key, qty: item.qty || 1 }] }))
+      set(state => ({ items: [...state.items, { ...normalized, key, qty: item.qty || 1 }] }))
     }
   },
 
@@ -30,6 +35,10 @@ export const useCartStore = create((set, get) => ({
       }))
     }
   },
+
+  updatePrice: (key, price) => set(state => ({
+    items: state.items.map(i => i.key === key ? { ...i, price } : i),
+  })),
 
   removeItem: (key) => set(state => ({ items: state.items.filter(i => i.key !== key) })),
 

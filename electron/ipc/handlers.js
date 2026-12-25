@@ -109,7 +109,7 @@ module.exports.register = function (ipcMain, db) {
   }
 
   // ── Browse tree (category-driven, shows empty folders) ────────────────────
-  handle('categories:getBrowseTree', () => {
+  handle('categories:getBrowseTree', ({ include_inactive = false } = {}) => {
     const allCategories = db.prepare('SELECT * FROM categories ORDER BY sort_order, name').all()
 
     const productCounts = new Map()
@@ -118,9 +118,9 @@ module.exports.register = function (ipcMain, db) {
       SELECT p.category_id, COUNT(DISTINCT p.id) as p_cnt, COALESCE(SUM(pv.stock_qty), 0) as qty
       FROM products p
       LEFT JOIN product_variants pv ON pv.product_id = p.id
-      WHERE p.is_active = 1
+      WHERE (? = 1 OR p.is_active = 1)
       GROUP BY p.category_id
-    `).all()
+    `).all(include_inactive ? 1 : 0)
     for (const p of products) {
       productCounts.set(p.category_id, Number(p.p_cnt))
       stockTotals.set(p.category_id, Number(p.qty))
@@ -409,15 +409,28 @@ module.exports.register = function (ipcMain, db) {
     return product
   })
 
-  handle('products:create', ({ name, category_id, subcategory, school_id, icon, cost_price, price, barcode, description, variants }) => {
+  const normalizeMinimumSalePrice = (value, listPrice) => {
+    if (value === undefined || value === null || value === '') return null
+    const minimumSalePrice = Number(value)
+    if (!Number.isFinite(minimumSalePrice) || minimumSalePrice <= 0) {
+      throw new Error('Minimum selling price must be greater than zero')
+    }
+    if (minimumSalePrice > Number(listPrice)) {
+      throw new Error('Minimum selling price cannot exceed the listed selling price')
+    }
+    return minimumSalePrice
+  }
+
+  handle('products:create', ({ name, category_id, subcategory, school_id, icon, cost_price, price, minimum_sale_price, barcode, description, variants }) => {
     assertProductCategoryLeaf(db, category_id)
     const id = uuidv4()
     const { category_id: catId, subcategory: sub } = normalizeProductCategory(category_id, subcategory)
+    const minimumSalePrice = normalizeMinimumSalePrice(minimum_sale_price, price)
     try {
       db.prepare(`
-        INSERT INTO products (id, name, category_id, subcategory, school_id, icon, cost_price, price, barcode, description)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, name, catId, sub || null, school_id || null, icon || null, cost_price || 0, price, barcode || null, description || null)
+        INSERT INTO products (id, name, category_id, subcategory, school_id, icon, cost_price, price, minimum_sale_price, barcode, description)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, name, catId, sub || null, school_id || null, icon || null, cost_price || 0, price, minimumSalePrice, barcode || null, description || null)
 
       if (variants && variants.length > 0) {
         insertVariants(id, variants, { school_id })
@@ -431,7 +444,7 @@ module.exports.register = function (ipcMain, db) {
     }
   })
 
-  handle('products:update', ({ id, name, category_id, subcategory, school_id, icon, cost_price, price, barcode, description, is_active, variants }) => {
+  handle('products:update', ({ id, name, category_id, subcategory, school_id, icon, cost_price, price, minimum_sale_price, barcode, description, is_active, variants }) => {
     const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id)
     if (!existing) throw new Error('Product not found')
 
@@ -443,41 +456,78 @@ module.exports.register = function (ipcMain, db) {
       icon: icon !== undefined ? icon : existing.icon,
       cost_price: cost_price !== undefined ? cost_price : existing.cost_price,
       price: price !== undefined ? price : existing.price,
+      minimum_sale_price: minimum_sale_price !== undefined ? minimum_sale_price : existing.minimum_sale_price,
       barcode: barcode !== undefined ? barcode : existing.barcode,
       description: description !== undefined ? description : existing.description,
       is_active: is_active !== undefined ? is_active : existing.is_active,
     }
 
-    if (merged.category_id) assertProductCategoryLeaf(db, merged.category_id)
+    const categoryChanged = merged.category_id !== existing.category_id
+    if (categoryChanged) assertProductCategoryLeaf(db, merged.category_id)
+    merged.minimum_sale_price = normalizeMinimumSalePrice(merged.minimum_sale_price, merged.price)
 
-    const { category_id: catId, subcategory: sub } = normalizeProductCategory(
-      merged.category_id,
-      merged.subcategory
-    )
+    const { category_id: catId, subcategory: sub } = categoryChanged
+      ? normalizeProductCategory(merged.category_id, merged.subcategory)
+      : { category_id: existing.category_id, subcategory: existing.subcategory }
 
     try {
-      db.prepare(`
-        UPDATE products
-        SET name = ?, category_id = ?, subcategory = ?, school_id = ?, icon = ?, cost_price = ?, price = ?, barcode = ?, description = ?, is_active = ?, updated_at = datetime('now')
-        WHERE id = ?
-      `).run(
-        merged.name,
-        catId || null,
-        sub || null,
-        merged.school_id || null,
-        merged.icon || null,
-        merged.cost_price || 0,
-        merged.price,
-        merged.barcode || null,
-        merged.description || null,
-        merged.is_active ?? 1,
-        id
-      )
+      db.transaction(() => {
+        db.prepare(`
+          UPDATE products
+          SET name = ?, category_id = ?, subcategory = ?, school_id = ?, icon = ?, cost_price = ?, price = ?, minimum_sale_price = ?, barcode = ?, description = ?, is_active = ?, updated_at = datetime('now')
+          WHERE id = ?
+        `).run(
+          merged.name,
+          catId || null,
+          sub || null,
+          merged.school_id || null,
+          merged.icon || null,
+          merged.cost_price || 0,
+          merged.price,
+          merged.minimum_sale_price,
+          merged.barcode || null,
+          merged.description || null,
+          merged.is_active ?? 1,
+          id
+        )
 
-      if (Array.isArray(variants)) {
-        db.prepare('DELETE FROM product_variants WHERE product_id = ?').run(id)
-        insertVariants(id, variants, { school_id: merged.school_id })
-      }
+        if (Array.isArray(variants)) {
+          const existingVariants = db.prepare(
+            'SELECT id, color, size FROM product_variants WHERE product_id = ?'
+          ).all(id)
+          const existingById = new Map(existingVariants.map((variant) => [variant.id, variant]))
+          const submittedIds = new Set()
+          const newVariants = []
+
+          for (const variant of variants) {
+            if (!variant || typeof variant !== 'object') throw new Error('Product variant is invalid')
+            const variantId = variant.id == null ? null : String(variant.id)
+            if (variantId && submittedIds.has(variantId)) throw new Error('Product contains a duplicate variant')
+            if (variantId) submittedIds.add(variantId)
+
+            if (variantId && existingById.has(variantId)) continue
+            if (variantId && db.prepare('SELECT product_id FROM product_variants WHERE id = ?').get(variantId)) {
+              throw new Error('Variant does not belong to this product')
+            }
+            newVariants.push(variant)
+          }
+
+          for (const variant of existingVariants) {
+            if (submittedIds.has(variant.id)) continue
+            const history = db.prepare(`
+              SELECT
+                EXISTS(SELECT 1 FROM sale_items WHERE variant_id = ?) as has_sales,
+                EXISTS(SELECT 1 FROM stock_movements WHERE variant_id = ?) as has_movements
+            `).get(variant.id, variant.id)
+            if (history.has_sales || history.has_movements) {
+              throw new Error(`Cannot remove variant "${variant.color} / ${variant.size}" because it has sales or stock history`)
+            }
+            db.prepare('DELETE FROM product_variants WHERE id = ?').run(variant.id)
+          }
+
+          insertVariants(id, newVariants, { school_id: merged.school_id })
+        }
+      })()
       return { ok: true }
     } catch (err) {
       if (err.message.includes('UNIQUE constraint failed: products.barcode')) {
@@ -575,84 +625,175 @@ module.exports.register = function (ipcMain, db) {
     return { ok: true };
   });
 
-  /** Bulk import: each row = { name, category_id, subcategory, school_id, price, cost_price, barcode, icon, description, color, size, sku, stock_qty } */
-  handle('products:importMapped', ({ rows, default_category_id }) => {
+  /** Bulk import: rows are validated completely before the transactional insert. */
+  handle('products:importMapped', ({ rows }) => {
     if (!Array.isArray(rows) || rows.length === 0) throw new Error('No import rows')
 
-    const summary = { imported: 0, failed: [] }
+    const preparedRows = []
+    const failed = []
+    const seenBarcodes = new Set()
+    const seenSkus = new Set()
+    const findBarcode = db.prepare('SELECT id FROM products WHERE barcode = ?')
+    const findSku = db.prepare('SELECT id FROM product_variants WHERE sku = ?')
 
-    const runBatch = db.transaction((list) => {
-      for (const r of list) {
+    rows.forEach((input, index) => {
+      const rowNumber = index + 2
+      const row = input && typeof input === 'object' ? input : {}
+      const errors = []
+      const name = String(row.name || '').trim()
+      if (!name) errors.push('Product name is required')
+
+      const priceText = String(row.price ?? '').trim()
+      const price = priceText ? Number(priceText) : NaN
+      if (!priceText || !Number.isFinite(price) || price <= 0) {
+        errors.push('Selling price must be greater than zero')
+      }
+
+      const costText = String(row.cost_price ?? '').trim()
+      const costPrice = costText ? Number(costText) : 0
+      if (!Number.isFinite(costPrice) || costPrice < 0) errors.push('Cost price must be zero or greater')
+
+      let minimumSalePrice = null
+      const minimumText = String(row.minimum_sale_price ?? '').trim()
+      if (minimumText && Number.isFinite(price) && price > 0) {
         try {
-          const name = String(r.name || '').trim()
-          if (!name) throw new Error('Missing name')
-          const categoryId = r.category_id || default_category_id
-          if (!categoryId) throw new Error('Missing category')
-          const { category_id: catId, subcategory: sub } = normalizeProductCategory(categoryId, r.subcategory)
-          const price = Number(r.price)
-          if (!Number.isFinite(price) || price < 0) throw new Error('Invalid price')
-
-          const id = uuidv4()
-          db.prepare(`
-            INSERT INTO products (id, name, category_id, subcategory, school_id, icon, cost_price, price, barcode, description)
-            VALUES (?,?,?,?,?,?,?,?,?,?)
-          `).run(
-            id,
-            name,
-            catId,
-            sub || null,
-            r.school_id || null,
-            r.icon || '📦',
-            Number(r.cost_price) || 0,
-            price,
-            r.barcode ? String(r.barcode).trim() || null : null,
-            r.description || null
-          )
-          const badge = r.school_id ? 'badged' : 'plain'
-          db.prepare(`
-            INSERT INTO product_variants (id, product_id, color, color_hex, size, sku, stock_qty, attributes)
-            VALUES (?,?,?,?,?,?,?,?)
-          `).run(
-            uuidv4(),
-            id,
-            (r.color && String(r.color).trim()) || '—',
-            r.color_hex || null,
-            (r.size && String(r.size).trim()) || '—',
-            r.sku ? String(r.sku).trim() || null : null,
-            Math.max(0, Number(r.stock_qty) || 0),
-            serializeVariantAttributes({ badge })
-          )
-          summary.imported += 1
+          minimumSalePrice = normalizeMinimumSalePrice(minimumText, price)
         } catch (err) {
-          summary.failed.push({ name: r.name, error: err.message })
+          errors.push(err.message)
         }
+      }
+
+      const stockText = String(row.stock_qty ?? '').trim()
+      const stockQty = stockText ? Number(stockText) : 0
+      if (!Number.isSafeInteger(stockQty) || stockQty < 0) {
+        errors.push('Opening stock must be a whole number of zero or more')
+      }
+
+      const categoryId = String(row.category_id || '').trim()
+      let normalizedCategory = null
+      if (!categoryId) {
+        errors.push('A leaf category is required')
+      } else {
+        try {
+          assertProductCategoryLeaf(db, categoryId)
+          normalizedCategory = normalizeProductCategory(categoryId, row.subcategory)
+        } catch (err) {
+          errors.push(`Category: ${err.message}`)
+        }
+      }
+
+      const barcode = String(row.barcode || '').trim() || null
+      const sku = String(row.sku || '').trim() || null
+      if (barcode) {
+        if (seenBarcodes.has(barcode)) errors.push('Barcode is duplicated in this import')
+        else seenBarcodes.add(barcode)
+        if (findBarcode.get(barcode)) errors.push('Barcode already exists')
+      }
+      if (sku) {
+        if (seenSkus.has(sku)) errors.push('SKU is duplicated in this import')
+        else seenSkus.add(sku)
+        if (findSku.get(sku)) errors.push('SKU already exists')
+      }
+
+      if (errors.length) {
+        failed.push({ row: rowNumber, name, error: errors.join('; ') })
+        return
+      }
+
+      preparedRows.push({
+        name,
+        category_id: normalizedCategory.category_id,
+        subcategory: normalizedCategory.subcategory,
+        school_id: row.school_id || null,
+        icon: row.icon || '📦',
+        cost_price: costPrice,
+        price,
+        minimum_sale_price: minimumSalePrice,
+        barcode,
+        description: String(row.description || '').trim() || null,
+        color: String(row.color || '').trim() || '—',
+        color_hex: row.color_hex || null,
+        size: String(row.size || '').trim() || '—',
+        sku,
+        stock_qty: stockQty,
+      })
+    })
+
+    if (failed.length) return { imported: 0, failed }
+
+    const runBatch = db.transaction(() => {
+      for (const row of preparedRows) {
+        const id = uuidv4()
+        db.prepare(`
+          INSERT INTO products (
+            id, name, category_id, subcategory, school_id, icon, cost_price, price,
+            minimum_sale_price, barcode, description
+          )
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)
+        `).run(
+          id,
+          row.name,
+          row.category_id,
+          row.subcategory || null,
+          row.school_id,
+          row.icon,
+          row.cost_price,
+          row.price,
+          row.minimum_sale_price,
+          row.barcode,
+          row.description
+        )
+        const badge = row.school_id ? 'badged' : 'plain'
+        db.prepare(`
+          INSERT INTO product_variants (id, product_id, color, color_hex, size, sku, stock_qty, attributes)
+          VALUES (?,?,?,?,?,?,?,?)
+        `).run(
+          uuidv4(),
+          id,
+          row.color,
+          row.color_hex,
+          row.size,
+          row.sku,
+          row.stock_qty,
+          serializeVariantAttributes({ badge })
+        )
       }
     })
 
-    runBatch(rows)
-    return summary
+    try {
+      runBatch()
+    } catch (err) {
+      if (String(err.message).includes('UNIQUE constraint failed')) {
+        throw new Error('A barcode or SKU became unavailable during import. No products were imported.')
+      }
+      throw err
+    }
+
+    return { imported: preparedRows.length, failed: [] }
   })
 
   // ── Stock ──────────────────────────────────────────────────────────────────
-  handle('stock:getAll', () => {
+  handle('stock:getAll', ({ include_inactive = false } = {}) => {
     const rows = db.prepare(`
       SELECT pv.*,
              p.name as product_name,
              p.price,
+             p.minimum_sale_price,
              p.icon,
              p.barcode as product_barcode,
              p.category_id,
              p.subcategory,
              p.school_id,
+             p.is_active,
              c.name as category_name,
              sch.name as school_name
       FROM product_variants pv
       JOIN products p ON pv.product_id = p.id
       JOIN categories c ON p.category_id = c.id
       LEFT JOIN categories sch ON p.school_id = sch.id
-      WHERE p.is_active = 1
+      WHERE (? = 1 OR p.is_active = 1)
       ORDER BY p.name, pv.color, pv.size
-    `).all()
+    `).all(include_inactive ? 1 : 0)
     return rows.map(enrichStockRow)
   })
 
@@ -709,26 +850,109 @@ module.exports.register = function (ipcMain, db) {
   });
 
   // ── Sales ──────────────────────────────────────────────────────────────────
-  handle('sales:create', ({ client_id, client_name, items, payment_method, amount_paid, mpesa_ref, card_ref, served_by }) => {
-    const subtotal = items.reduce((sum, i) => sum + i.total_price, 0)
-    const tax = 0
-    const total = subtotal + tax
-    const change_given = payment_method === 'cash' ? Math.max(0, amount_paid - total) : 0
-    const saleId = uuidv4()
-    const receiptNo = generateReceiptNo(db)
+  handle('sales:create', (payload = {}) => {
+    const {
+      client_id,
+      client_name,
+      items,
+      payment_method,
+      amount_paid,
+      mpesa_ref,
+      card_ref,
+      served_by,
+    } = payload
+    if (!Array.isArray(items) || items.length === 0) throw new Error('Sale must contain at least one item')
+    if (!['cash', 'mpesa', 'card'].includes(payment_method)) throw new Error('Invalid payment method')
 
-    const runSale = db.transaction(() => {
+    const saleId = uuidv4()
+    const sale = db.transaction(() => {
+      const seenVariants = new Set()
+      const preparedItems = items.map((item) => {
+        if (!item || typeof item !== 'object') throw new Error('Sale item is invalid')
+        const quantity = Number(item.quantity)
+        const agreedPrice = Number(item.unit_price)
+        if (!item.variant_id) throw new Error('Sale item variant is required')
+        if (seenVariants.has(item.variant_id)) throw new Error('Each variant may only appear once in a sale')
+        seenVariants.add(item.variant_id)
+        if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Sale item quantity must be a positive whole number')
+        if (!Number.isFinite(agreedPrice) || agreedPrice <= 0) throw new Error('Agreed unit price must be greater than zero')
+
+        const variant = db.prepare(`
+          SELECT pv.stock_qty, pv.color, pv.size, p.id as product_id, p.name as product_name,
+                 p.price as list_unit_price, p.minimum_sale_price, p.cost_price, p.is_active
+          FROM product_variants pv
+          JOIN products p ON pv.product_id = p.id
+          WHERE pv.id = ?
+        `).get(item.variant_id)
+        if (!variant) throw new Error('Variant not found')
+        if (!variant.is_active) throw new Error(`"${variant.product_name}" is inactive and cannot be sold`)
+        if (variant.stock_qty < quantity) {
+          throw new Error(`Insufficient stock for "${variant.product_name}" (have ${variant.stock_qty}, need ${quantity})`)
+        }
+
+        const listUnitPrice = Number(variant.list_unit_price)
+        if (!Number.isFinite(listUnitPrice) || listUnitPrice <= 0) {
+          throw new Error(`"${variant.product_name}" has no valid asking price`)
+        }
+        if (agreedPrice > listUnitPrice) {
+          throw new Error(`Agreed price for "${variant.product_name}" cannot exceed its asking price`)
+        }
+        const minimumUnitPrice = variant.minimum_sale_price == null
+          ? listUnitPrice
+          : Number(variant.minimum_sale_price)
+        if (!Number.isFinite(minimumUnitPrice) || minimumUnitPrice <= 0 || minimumUnitPrice > listUnitPrice) {
+          throw new Error(`"${variant.product_name}" has an invalid minimum selling price`)
+        }
+        if (agreedPrice < minimumUnitPrice) {
+          throw new Error(`Agreed price for "${variant.product_name}" cannot be below KES ${minimumUnitPrice.toLocaleString()}`)
+        }
+
+        const knownCost = Number(variant.cost_price)
+        const totalPrice = agreedPrice * quantity
+        if (!Number.isFinite(totalPrice)) throw new Error(`Sale total for "${variant.product_name}" is invalid`)
+        return {
+          variant_id: item.variant_id,
+          product_name: variant.product_name,
+          color: variant.color,
+          size: variant.size,
+          quantity,
+          unit_price: agreedPrice,
+          total_price: totalPrice,
+          list_unit_price_at_sale: listUnitPrice,
+          minimum_unit_price_at_sale: variant.minimum_sale_price == null ? null : minimumUnitPrice,
+          cost_unit_price_at_sale: Number.isFinite(knownCost) && knownCost > 0 ? knownCost : null,
+        }
+      })
+
+      const subtotal = preparedItems.reduce((sum, item) => sum + item.total_price, 0)
+      const tax = 0
+      const total = subtotal + tax
+      const cashReceived = Number(amount_paid)
+      if (payment_method === 'cash' && (!Number.isFinite(cashReceived) || cashReceived < total)) {
+        throw new Error('Cash received must cover the sale total')
+      }
+      const paid = payment_method === 'cash' ? cashReceived : total
+      const change_given = payment_method === 'cash' ? cashReceived - total : 0
+      const discount_total = preparedItems.reduce(
+        (sum, item) => sum + (item.list_unit_price_at_sale - item.unit_price) * item.quantity,
+        0
+      )
+      const receiptNo = generateReceiptNo(db)
+
       db.prepare(`
         INSERT INTO sales (id, receipt_no, client_id, client_name, subtotal, tax, total,
-          payment_method, amount_paid, change_given, mpesa_ref, card_ref, served_by)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+          payment_method, amount_paid, change_given, mpesa_ref, card_ref, served_by, pricing_source)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       `).run(saleId, receiptNo, client_id || null, client_name || 'Walk-in',
-             subtotal, tax, total, payment_method, amount_paid, change_given,
-             mpesa_ref || null, card_ref || null, served_by || null)
+             subtotal, tax, total, payment_method, paid, change_given,
+             mpesa_ref || null, card_ref || null, served_by || null, 'captured')
 
       const insertItem = db.prepare(`
-        INSERT INTO sale_items (id, sale_id, variant_id, product_name, color, size, quantity, unit_price, total_price)
-        VALUES (?,?,?,?,?,?,?,?,?)
+        INSERT INTO sale_items (
+          id, sale_id, variant_id, product_name, color, size, quantity, unit_price, total_price,
+          list_unit_price_at_sale, minimum_unit_price_at_sale, cost_unit_price_at_sale
+        )
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
       `)
       const deductStock = db.prepare(
         'UPDATE product_variants SET stock_qty = stock_qty - ? WHERE id = ?'
@@ -737,24 +961,39 @@ module.exports.register = function (ipcMain, db) {
         'INSERT INTO stock_movements (id, variant_id, type, quantity, note, user_id) VALUES (?,?,?,?,?,?)'
       )
 
-      for (const item of items) {
-        const variant = db.prepare(
-          'SELECT pv.stock_qty, p.is_active, p.name as product_name FROM product_variants pv JOIN products p ON pv.product_id = p.id WHERE pv.id = ?'
-        ).get(item.variant_id)
-        if (!variant) throw new Error('Variant not found')
-        if (!variant.is_active) throw new Error(`"${variant.product_name}" is inactive and cannot be sold`)
-        if (variant.stock_qty < item.quantity) {
-          throw new Error(`Insufficient stock for "${item.product_name}" (have ${variant.stock_qty}, need ${item.quantity})`)
-        }
-        insertItem.run(uuidv4(), saleId, item.variant_id, item.product_name,
-          item.color, item.size, item.quantity, item.unit_price, item.total_price)
-        deductStock.run(item.quantity, item.variant_id)
-        logMovement.run(uuidv4(), item.variant_id, 'sale', item.quantity, `Sale ${receiptNo}`, served_by || null)
+      for (const savedItem of preparedItems) {
+        insertItem.run(
+          uuidv4(),
+          saleId,
+          savedItem.variant_id,
+          savedItem.product_name,
+          savedItem.color,
+          savedItem.size,
+          savedItem.quantity,
+          savedItem.unit_price,
+          savedItem.total_price,
+          savedItem.list_unit_price_at_sale,
+          savedItem.minimum_unit_price_at_sale,
+          savedItem.cost_unit_price_at_sale
+        )
+        deductStock.run(savedItem.quantity, savedItem.variant_id)
+        logMovement.run(uuidv4(), savedItem.variant_id, 'sale', savedItem.quantity, `Sale ${receiptNo}`, served_by || null)
+      }
+      return {
+        receipt_no: receiptNo,
+        subtotal,
+        tax,
+        total,
+        amount_paid: paid,
+        change_given,
+        discount_total,
+        items: preparedItems.map(({ cost_unit_price_at_sale, ...item }) => item),
       }
     })
 
-    runSale()
-    return { id: saleId, receipt_no: receiptNo, total, change_given }
+    const result = sale()
+    const saved = db.prepare('SELECT created_at FROM sales WHERE id = ?').get(saleId)
+    return { id: saleId, ...result, created_at: saved?.created_at || null }
   })
 
   handle('sales:getToday', () => {
@@ -770,15 +1009,25 @@ module.exports.register = function (ipcMain, db) {
 
   handle('sales:getAll', (filters = {}) => {
     let query = `
-      SELECT DISTINCT s.*, u.name as served_by_name
+      SELECT DISTINCT s.*, u.name as served_by_name,
+             COALESCE((
+               SELECT SUM((si.list_unit_price_at_sale - si.unit_price) * si.quantity)
+               FROM sale_items si
+               WHERE si.sale_id = s.id AND si.list_unit_price_at_sale IS NOT NULL
+             ), 0) as discount_total,
+             COALESCE((
+               SELECT SUM(si.list_unit_price_at_sale * si.quantity)
+               FROM sale_items si
+               WHERE si.sale_id = s.id AND si.list_unit_price_at_sale IS NOT NULL
+             ), 0) as list_total
       FROM sales s
       LEFT JOIN users u ON s.served_by = u.id
       LEFT JOIN sale_items si ON si.sale_id = s.id
       WHERE 1=1
     `
     const params = []
-    if (filters.from) { query += ' AND date(s.created_at) >= ?'; params.push(filters.from) }
-    if (filters.to)   { query += ' AND date(s.created_at) <= ?'; params.push(filters.to) }
+    if (filters.from) { query += " AND date(s.created_at, '+3 hours') >= date(?)"; params.push(filters.from) }
+    if (filters.to)   { query += " AND date(s.created_at, '+3 hours') <= date(?)"; params.push(filters.to) }
     // Search is handled client-side on SalesPage (receipt, client, amount).
     query += ' ORDER BY s.created_at DESC LIMIT 200'
     return db.prepare(query).all(...params)
@@ -809,8 +1058,40 @@ module.exports.register = function (ipcMain, db) {
     `).all(f, t)
   })
 
-  handle('sales:void', (id) => {
-    db.prepare("UPDATE sales SET status = 'voided' WHERE id = ?").run(id)
+  handle('sales:void', (arg) => {
+    const id = typeof arg === 'string' ? arg : arg?.id
+    const userId = typeof arg === 'object' ? arg?.user_id : null
+    if (!id) throw new Error('Sale id required')
+    const sale = db.prepare('SELECT id, receipt_no, status FROM sales WHERE id = ?').get(id)
+    if (!sale) throw new Error('Sale not found')
+    if (sale.status === 'voided') throw new Error('Sale is already voided')
+
+    const items = db.prepare(
+      'SELECT variant_id, quantity FROM sale_items WHERE sale_id = ?'
+    ).all(id)
+
+    const runVoid = db.transaction(() => {
+      db.prepare("UPDATE sales SET status = 'voided' WHERE id = ?").run(id)
+      const restore = db.prepare(
+        'UPDATE product_variants SET stock_qty = stock_qty + ? WHERE id = ?'
+      )
+      const log = db.prepare(
+        'INSERT INTO stock_movements (id, variant_id, type, quantity, note, user_id) VALUES (?,?,?,?,?,?)'
+      )
+      for (const item of items) {
+        if (!item.variant_id) continue
+        restore.run(item.quantity, item.variant_id)
+        log.run(
+          uuidv4(),
+          item.variant_id,
+          'in',
+          item.quantity,
+          `Void ${sale.receipt_no}`,
+          userId || null
+        )
+      }
+    })
+    runVoid()
     return { ok: true }
   })
 
@@ -975,6 +1256,152 @@ module.exports.register = function (ipcMain, db) {
     `).all(f, t)
   })
 
+  const shopDate = (column) => `date(${column}, '+3 hours')`
+
+  handle('reports:manager', ({ from, to, pricingVerifiedOnly = false } = {}) => {
+    const today = new Date().toISOString().split('T')[0]
+    const f = from || today
+    const t = to || f
+    const saleDay = shopDate('s.created_at')
+    const pricingFilter = pricingVerifiedOnly
+      ? " AND s.pricing_source IN ('captured','admin_verified')"
+      : ''
+
+    const totals = db.prepare(`
+      SELECT COUNT(*) as transactions,
+             COALESCE(SUM(total), 0) as revenue,
+             COALESCE(AVG(total), 0) as avg_sale
+      FROM sales s
+      WHERE ${saleDay} BETWEEN date(?) AND date(?) AND s.status = 'completed'${pricingFilter}
+    `).get(f, t)
+
+    const items = db.prepare(`
+      SELECT COALESCE(SUM(si.quantity), 0) as items_sold
+      FROM sale_items si
+      JOIN sales s ON si.sale_id = s.id
+      WHERE ${saleDay} BETWEEN date(?) AND date(?) AND s.status = 'completed'${pricingFilter}
+    `).get(f, t)
+
+    const voids = db.prepare(`
+      SELECT COUNT(*) as voided
+      FROM sales s
+      WHERE ${saleDay} BETWEEN date(?) AND date(?) AND s.status = 'voided'${pricingFilter}
+    `).get(f, t)
+
+    const byDay = db.prepare(`
+      SELECT ${saleDay} as day, COUNT(*) as transactions, COALESCE(SUM(total), 0) as revenue
+      FROM sales s
+      WHERE ${saleDay} BETWEEN date(?) AND date(?) AND s.status = 'completed'${pricingFilter}
+      GROUP BY day
+      ORDER BY day
+    `).all(f, t)
+
+    const byMethod = db.prepare(`
+      SELECT payment_method, COUNT(*) as count, COALESCE(SUM(total), 0) as revenue
+      FROM sales s
+      WHERE ${saleDay} BETWEEN date(?) AND date(?) AND s.status = 'completed'${pricingFilter}
+      GROUP BY payment_method
+      ORDER BY revenue DESC
+    `).all(f, t)
+
+    const byCategory = db.prepare(`
+      SELECT COALESCE(c.name, 'Uncategorized') as category,
+             COALESCE(SUM(si.total_price), 0) as revenue,
+             COALESCE(SUM(si.quantity), 0) as qty
+      FROM sale_items si
+      JOIN sales s ON si.sale_id = s.id
+      LEFT JOIN product_variants pv ON si.variant_id = pv.id
+      LEFT JOIN products p ON pv.product_id = p.id
+      LEFT JOIN categories c ON p.category_id = c.id
+      WHERE ${saleDay} BETWEEN date(?) AND date(?) AND s.status = 'completed'${pricingFilter}
+      GROUP BY c.name
+      ORDER BY revenue DESC
+    `).all(f, t)
+
+    const topProducts = db.prepare(`
+      SELECT si.product_name,
+             COALESCE(SUM(si.quantity), 0) as qty,
+             COALESCE(SUM(si.total_price), 0) as revenue
+      FROM sale_items si
+      JOIN sales s ON si.sale_id = s.id
+      WHERE ${saleDay} BETWEEN date(?) AND date(?) AND s.status = 'completed'${pricingFilter}
+      GROUP BY si.product_name
+      ORDER BY revenue DESC
+      LIMIT 12
+    `).all(f, t)
+
+    const restock = db.prepare(`
+      SELECT p.name as product_name, pv.color, pv.size,
+             SUM(si.quantity) as sold,
+             pv.stock_qty as on_hand
+      FROM sale_items si
+      JOIN sales s ON si.sale_id = s.id
+      JOIN product_variants pv ON si.variant_id = pv.id
+      JOIN products p ON pv.product_id = p.id
+      WHERE ${saleDay} BETWEEN date(?) AND date(?) AND s.status = 'completed'${pricingFilter}
+      GROUP BY pv.id
+      HAVING sold >= 3 AND on_hand <= 5
+      ORDER BY sold DESC, on_hand ASC
+      LIMIT 8
+    `).all(f, t)
+
+    const pricing = db.prepare(`
+      SELECT COALESCE(SUM(si.quantity), 0) as total_units,
+             COALESCE(SUM(CASE WHEN si.list_unit_price_at_sale IS NOT NULL THEN si.quantity ELSE 0 END), 0) as price_known_units,
+             COALESCE(SUM(CASE WHEN si.list_unit_price_at_sale IS NOT NULL
+               THEN (si.list_unit_price_at_sale - si.unit_price) * si.quantity ELSE 0 END), 0) as discount_total,
+             COALESCE(SUM(CASE WHEN si.cost_unit_price_at_sale IS NOT NULL THEN si.quantity ELSE 0 END), 0) as cost_known_units,
+             COALESCE(SUM(CASE WHEN si.cost_unit_price_at_sale IS NOT NULL
+               THEN (si.unit_price - si.cost_unit_price_at_sale) * si.quantity ELSE 0 END), 0) as known_gross_profit
+      FROM sale_items si
+      JOIN sales s ON si.sale_id = s.id
+      WHERE ${saleDay} BETWEEN date(?) AND date(?) AND s.status = 'completed'${pricingFilter}
+    `).get(f, t)
+
+    return {
+      from: f,
+      to: t,
+      totals: {
+        transactions: Number(totals?.transactions) || 0,
+        revenue: Number(totals?.revenue) || 0,
+        avg_sale: Number(totals?.avg_sale) || 0,
+        items_sold: Number(items?.items_sold) || 0,
+        voided: Number(voids?.voided) || 0,
+      },
+      pricing: {
+        total_units: Number(pricing?.total_units) || 0,
+        price_known_units: Number(pricing?.price_known_units) || 0,
+        discount_total: Number(pricing?.discount_total) || 0,
+        cost_known_units: Number(pricing?.cost_known_units) || 0,
+        known_gross_profit: Number(pricing?.known_gross_profit) || 0,
+      },
+      byDay,
+      byMethod,
+      byCategory,
+      topProducts,
+      restock,
+    }
+  })
+
+  handle('reports:movements', ({ from, to, limit } = {}) => {
+    const today = new Date().toISOString().split('T')[0]
+    const f = from || today
+    const t = to || f
+    const cap = Math.min(Math.max(Number(limit) || 200, 1), 500)
+    return db.prepare(`
+      SELECT sm.id, sm.type, sm.quantity, sm.note, sm.created_at,
+             p.name as product_name, pv.color, pv.size,
+             u.name as user_name
+      FROM stock_movements sm
+      JOIN product_variants pv ON sm.variant_id = pv.id
+      JOIN products p ON pv.product_id = p.id
+      LEFT JOIN users u ON sm.user_id = u.id
+      WHERE ${shopDate('sm.created_at')} BETWEEN date(?) AND date(?)
+      ORDER BY sm.created_at DESC
+      LIMIT ?
+    `).all(f, t, cap)
+  })
+
   handle('reports:itemsSoldInRange', ({ from, to } = {}) => {
     const today = new Date().toISOString().split('T')[0]
     const f = from || today
@@ -990,7 +1417,7 @@ module.exports.register = function (ipcMain, db) {
   // ── POS favorites (pinned variants) ────────────────────────────────────────
   handle('favorites:list', () => {
     const rows = db.prepare(`
-      SELECT pv.*, p.name as product_name, p.price, p.icon, p.barcode as product_barcode,
+      SELECT pv.*, p.name as product_name, p.price, p.minimum_sale_price, p.icon, p.barcode as product_barcode,
              p.subcategory, p.school_id, p.category_id, c.name as category_name, f.sort_order
       FROM pos_favorites f
       JOIN product_variants pv ON f.variant_id = pv.id

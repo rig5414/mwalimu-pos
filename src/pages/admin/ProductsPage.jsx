@@ -1,6 +1,12 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useToast } from '../../hooks/useToast'
 import { buildTreeFromFlat, flattenCategoryTree } from '../../lib/categoryTree'
+import {
+  buildProductCsvPreview,
+  guessProductCsvColumnMap,
+  parseProductCsv,
+  PRODUCT_IMPORT_FIELD_OPTIONS,
+} from '../../lib/productCsvImport'
 import CategoryPicker from '../../components/admin/CategoryPicker'
 import AdminPageHeader from '../../components/admin/AdminPageHeader'
 import { posTheme } from '../../styles/posTheme'
@@ -11,6 +17,7 @@ const BLANK_FORM = {
   school_id: '',
   cost_price: '',
   price: '',
+  minimum_sale_price: '',
   barcode: '',
   icon: '📦',
 }
@@ -22,56 +29,6 @@ const PAGE_SIZE_OPTIONS = [
   { value: 50, label: '50' },
   { value: 'all', label: 'All' },
 ]
-
-const IMPORT_FIELD_OPTIONS = [
-  { value: '', label: '— Ignore —' },
-  { value: 'name', label: 'Product name' },
-  { value: 'price', label: 'Selling price' },
-  { value: 'cost_price', label: 'Cost price' },
-  { value: 'barcode', label: 'Barcode' },
-  { value: 'category', label: 'Category (name)' },
-  { value: 'subcategory', label: 'Subcategory' },
-  { value: 'color', label: 'Variant color' },
-  { value: 'size', label: 'Variant size' },
-  { value: 'stock_qty', label: 'Stock qty' },
-  { value: 'sku', label: 'SKU' },
-  { value: 'description', label: 'Description' },
-]
-
-function parseCsvSimple(text) {
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-  if (!lines.length) return { headers: [], rows: [] }
-  const splitLine = (line) => {
-    const out = []
-    let cur = ''
-    let q = false
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i]
-      if (ch === '"') {
-        q = !q
-        continue
-      }
-      if (ch === ',' && !q) {
-        out.push(cur.trim())
-        cur = ''
-        continue
-      }
-      cur += ch
-    }
-    out.push(cur.trim())
-    return out
-  }
-  const headers = splitLine(lines[0]).map((h) => h.replace(/^"|"$/g, ''))
-  const rows = lines.slice(1).map((line) => {
-    const cells = splitLine(line)
-    const row = {}
-    headers.forEach((h, i) => {
-      row[h] = (cells[i] ?? '').replace(/^"|"$/g, '')
-    })
-    return row
-  })
-  return { headers, rows }
-}
 
 function ProductFormModal({
   show,
@@ -90,6 +47,7 @@ function ProductFormModal({
   onRemoveVariant,
 }) {
   if (!show) return null
+  const currentCategoryIsSelectable = leafCategories.some((category) => category.id === formData.category_id)
 
   return (
     <div
@@ -139,7 +97,7 @@ function ProductFormModal({
             </div>
 
             <div>
-              <label className="pos-glass-label">Cost price (Ksh)</label>
+              <label className="pos-glass-label">Cost price (Ksh.)</label>
               <input
                 type="number"
                 className="pos-glass-input mt-1.5"
@@ -151,7 +109,7 @@ function ProductFormModal({
             </div>
 
             <div>
-              <label className="pos-glass-label">Selling price (Ksh) *</label>
+              <label className="pos-glass-label">Selling price (Ksh.) *</label>
               <input
                 type="number"
                 className="pos-glass-input mt-1.5"
@@ -162,6 +120,22 @@ function ProductFormModal({
               />
             </div>
 
+            <div>
+              <label className="pos-glass-label">Minimum selling price (Ksh.)</label>
+              <input
+                type="number"
+                className="pos-glass-input mt-1.5"
+                value={formData.minimum_sale_price}
+                onChange={(e) => setFormData({ ...formData, minimum_sale_price: e.target.value })}
+                placeholder="Leave blank to disable discounts"
+                min="0.01"
+                step="any"
+              />
+              <p className="text-[11px] mt-1" style={{ color: posTheme.textMuted }}>
+                Shopkeepers cannot negotiate below this price. Leave blank to require the listed price.
+              </p>
+            </div>
+
             <div className="sm:col-span-2">
               <label className="pos-glass-label">Category *</label>
               <CategoryPicker
@@ -169,8 +143,14 @@ function ProductFormModal({
                 onChange={(category_id) => setFormData({ ...formData, category_id })}
                 leaves={leafCategories}
                 placeholder="Select leaf category…"
+                currentValueLabel="Keep existing category (not a leaf)"
                 hint="Pick the deepest folder — e.g. School Uniforms › Pullovers › Plain."
               />
+              {editingId && formData.category_id && !currentCategoryIsSelectable && (
+                <p className="text-xs mt-2" style={{ color: posTheme.warnText }}>
+                  This product has an existing non-leaf category. You can update its prices without changing the category, or choose a leaf category to reassign it.
+                </p>
+              )}
             </div>
 
             <div>
@@ -326,6 +306,9 @@ export default function ProductsPage() {
   const [csvRows, setCsvRows] = useState([])
   const [columnMap, setColumnMap] = useState({})
   const [importing, setImporting] = useState(false)
+  const [csvFileName, setCsvFileName] = useState('')
+  const [importError, setImportError] = useState('')
+  const [importFailures, setImportFailures] = useState([])
   const [formData, setFormData] = useState(BLANK_FORM)
   const [variants, setVariants] = useState([])
   const [newVariant, setNewVariant] = useState({ color: '', color_hex: '#1a3a5c', size: '', stock_qty: '' })
@@ -343,6 +326,14 @@ export default function ProductsPage() {
     () => categories.filter((c) => c.parent_id === schoolsRoot?.id),
     [categories, schoolsRoot]
   )
+  const importPreview = useMemo(
+    () => buildProductCsvPreview(csvRows, csvHeaders, columnMap, leafCategories),
+    [csvRows, csvHeaders, columnMap, leafCategories]
+  )
+  const canImport =
+    csvRows.length > 0 &&
+    importPreview.mappingErrors.length === 0 &&
+    importPreview.rows.every((row) => row.errors.length === 0)
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -418,8 +409,17 @@ export default function ProductsPage() {
 
   async function handleSubmit(e) {
     e.preventDefault()
-    if (!formData.name.trim() || !formData.category_id || Number(formData.price) <= 0) {
+    const listedPrice = Number(formData.price)
+    const minimumSalePrice = formData.minimum_sale_price === '' ? null : Number(formData.minimum_sale_price)
+    if (!formData.name.trim() || !formData.category_id || !Number.isFinite(listedPrice) || listedPrice <= 0) {
       toast.error('Please fill all required fields with valid values')
+      return
+    }
+    if (
+      minimumSalePrice !== null &&
+      (!Number.isFinite(minimumSalePrice) || minimumSalePrice <= 0 || minimumSalePrice > listedPrice)
+    ) {
+      toast.error('Minimum selling price must be positive and no higher than the listed price')
       return
     }
 
@@ -434,7 +434,8 @@ export default function ProductsPage() {
             school_id: formData.school_id || null,
             icon: formData.icon,
             cost_price: Number(formData.cost_price) || 0,
-            price: Number(formData.price),
+            price: listedPrice,
+            minimum_sale_price: minimumSalePrice,
             barcode: formData.barcode.trim() || null,
             is_active: 1,
             variants,
@@ -448,7 +449,8 @@ export default function ProductsPage() {
             school_id: formData.school_id || null,
             icon: formData.icon,
             cost_price: Number(formData.cost_price) || 0,
-            price: Number(formData.price),
+            price: listedPrice,
+            minimum_sale_price: minimumSalePrice,
             barcode: formData.barcode.trim() || null,
             variants,
           })
@@ -542,6 +544,7 @@ export default function ProductsPage() {
       school_id: product.school_id || '',
       cost_price: product.cost_price ? String(product.cost_price) : '',
       price: String(product.price || ''),
+      minimum_sale_price: product.minimum_sale_price == null ? '' : String(product.minimum_sale_price),
       barcode: product.barcode || '',
       icon: product.icon || '📦',
     })
@@ -580,107 +583,73 @@ export default function ProductsPage() {
     setShowForm(false)
   }
 
-  function guessColumnMap(headers) {
-    const initial = {}
-    for (const h of headers) {
-      const low = h.toLowerCase()
-      if (low.includes('name') && !low.includes('category') && !low.includes('school')) initial[h] = 'name'
-      else if ((low.includes('sell') && low.includes('price')) || (low === 'price' && !low.includes('cost')))
-        initial[h] = 'price'
-      else if (low.includes('cost')) initial[h] = 'cost_price'
-      else if (low.includes('barcode') || low === 'upc' || low === 'ean') initial[h] = 'barcode'
-      else if (low.includes('category') && !low.includes('sub')) initial[h] = 'category'
-      else if (low.includes('subcat')) initial[h] = 'subcategory'
-      else if (low.includes('color')) initial[h] = 'color'
-      else if (low.includes('size')) initial[h] = 'size'
-      else if (low.includes('stock') || low === 'qty' || low.includes('quantity')) initial[h] = 'stock_qty'
-      else if (low.includes('sku')) initial[h] = 'sku'
-      else if (low.includes('desc')) initial[h] = 'description'
-    }
-    return initial
-  }
-
   function handleImportFile(e) {
     const file = e.target.files?.[0]
+    e.target.value = ''
     if (!file) return
+    if (!file.name.toLowerCase().endsWith('.csv')) {
+      toast.error('Only CSV files are supported. Save the Excel workbook as CSV UTF-8, then import it.')
+      return
+    }
     const reader = new FileReader()
     reader.onload = () => {
-      const { headers, rows } = parseCsvSimple(String(reader.result))
-      if (!headers.length) {
-        toast.error('CSV has no header row')
-        return
+      try {
+        const { headers, rows } = parseProductCsv(String(reader.result))
+        if (!headers.length) throw new Error('CSV has no header row')
+        if (!rows.length) throw new Error('CSV has no product rows')
+        setCsvHeaders(headers)
+        setCsvRows(rows)
+        setColumnMap(guessProductCsvColumnMap(headers))
+        setCsvFileName(file.name)
+        setImportError('')
+        setImportFailures([])
+        setImportOpen(true)
+      } catch (err) {
+        toast.error(err.message || 'Could not read the CSV file')
       }
-      setCsvHeaders(headers)
-      setCsvRows(rows)
-      setColumnMap(guessColumnMap(headers))
-      setImportOpen(true)
     }
+    reader.onerror = () => toast.error(`Could not read "${file.name}"`)
     reader.readAsText(file)
-    e.target.value = ''
+  }
+
+  function closeImport() {
+    if (importing) return
+    setImportOpen(false)
+    setImportError('')
+    setImportFailures([])
   }
 
   async function runCsvImport() {
-    const defaultCat = leafCategories[0]?.id || categories[0]?.id
-    if (!defaultCat) {
-      toast.error('Load categories first')
+    if (!canImport) {
+      toast.error('Fix the import mapping and row errors before importing')
       return
     }
-    const mapped = csvRows
-      .map((row) => {
-        const o = {}
-        for (const col of csvHeaders) {
-          const field = columnMap[col]
-          if (!field) continue
-          o[field] = row[col]
-        }
-        let category_id = null
-        const subName = o.subcategory ? String(o.subcategory).trim().toLowerCase() : ''
-        const catName = o.category ? String(o.category).trim().toLowerCase() : ''
-        if (subName) {
-          const leaf = leafCategories.find(
-            (c) => c.name.toLowerCase() === subName || c.path_label?.toLowerCase().endsWith(subName)
-          )
-          category_id = leaf?.id || null
-        }
-        if (!category_id && catName) {
-          category_id =
-            leafCategories.find((c) => c.path?.[0]?.toLowerCase() === catName)?.id ||
-            categories.find((c) => c.name.toLowerCase() === catName)?.id ||
-            null
-        }
-        return {
-          name: o.name ? String(o.name).trim() : '',
-          price: o.price,
-          cost_price: o.cost_price,
-          barcode: o.barcode,
-          category_id: category_id || defaultCat,
-          subcategory: o.subcategory ? String(o.subcategory).trim() : '',
-          color: o.color,
-          size: o.size,
-          stock_qty: o.stock_qty,
-          sku: o.sku,
-          description: o.description,
-        }
-      })
-      .filter((r) => r.name && r.price !== undefined && r.price !== '')
-
-    if (!mapped.length) {
-      toast.error('No valid rows — check name and price columns')
-      return
-    }
-
+    const rows = importPreview.rows.map(({ data }) => {
+      const { category_label, ...product } = data
+      return product
+    })
     setImporting(true)
+    setImportError('')
+    setImportFailures([])
     try {
       if (!window.api) throw new Error('API unavailable')
-      const res = await window.api.products.importMapped({ rows: mapped, default_category_id: defaultCat })
+      const res = await window.api.products.importMapped({ rows })
       if (!res.ok) throw new Error(res.error)
-      const { imported, failed } = res.data
+      const { imported, failed = [] } = res.data
+      if (failed.length) {
+        setImportFailures(failed)
+        setImportError('Nothing was imported. Resolve the database conflicts shown below and try again.')
+        toast.error('Import was not completed; no products were added')
+        return
+      }
+      if (imported !== rows.length) throw new Error('Import count did not match the preview; no partial import was expected')
       toast.success(`Imported ${imported} product(s)`)
-      if (failed?.length) toast.warning(`${failed.length} row(s) failed`)
       setImportOpen(false)
       await loadProducts()
     } catch (err) {
-      toast.error(err.message || 'Import failed')
+      const message = err.message || 'Import failed'
+      setImportError(message)
+      toast.error(message)
     } finally {
       setImporting(false)
     }
@@ -712,6 +681,17 @@ export default function ProductsPage() {
               >
                 + Add product
               </button>
+            </div>
+            <div className="flex flex-wrap justify-end gap-x-3 gap-y-1 text-xs" style={{ color: posTheme.textMuted }}>
+              <a
+                href={`${import.meta.env.BASE_URL}sample-products-import.csv`}
+                download
+                className="underline underline-offset-2"
+                style={{ color: posTheme.gold }}
+              >
+                Download Excel-ready sample
+              </a>
+              <span>For Excel workbooks, save/export as CSV first.</span>
             </div>
             <div className="pos-search-bar min-h-[40px] py-1 w-full">
               <svg
@@ -811,7 +791,12 @@ export default function ProductsPage() {
                     )}
                   </td>
                   <td className="px-4 py-3 font-semibold tabular-nums" style={{ color: posTheme.gold }}>
-                    Ksh {Number(product.price || 0).toLocaleString()}
+                    Ksh. {Number(product.price || 0).toLocaleString()}
+                    <span className="block text-[10px] font-normal mt-0.5" style={{ color: posTheme.textMuted }}>
+                      Minimum: {product.minimum_sale_price == null
+                        ? 'List price only'
+                        : `Ksh. ${Number(product.minimum_sale_price).toLocaleString()}`}
+                    </span>
                   </td>
                   <td className="px-4 py-3">
                     <span
@@ -913,49 +898,201 @@ export default function ProductsPage() {
       {importOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 pos-overlay"
-          onClick={(e) => e.target === e.currentTarget && setImportOpen(false)}
+          onClick={(e) => e.target === e.currentTarget && closeImport()}
         >
-          <div className="pos-glass-modal rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
+          <div className="pos-glass-modal rounded-2xl w-full max-w-7xl max-h-[92vh] overflow-hidden flex flex-col">
             <div className="px-6 py-4 border-b" style={{ borderColor: posTheme.panelBorder }}>
-              <h3 className="font-head font-bold text-lg text-white">Map CSV columns</h3>
-              <p className="text-sm mt-1" style={{ color: posTheme.textMuted }}>
-                {csvRows.length} data rows
+              <h3 className="font-head font-bold text-lg text-white">Preview product import</h3>
+              <p className="text-sm mt-1 truncate" style={{ color: posTheme.textMuted }} title={csvFileName}>
+                {csvFileName} · {csvRows.length} data rows
               </p>
             </div>
-            <div className="overflow-y-auto p-6 space-y-3 pos-dark-scroll flex-1">
-              {csvHeaders.map((h) => (
-                <div key={h} className="flex flex-wrap items-center gap-3">
-                  <span
-                    className="text-sm font-mono font-semibold text-white min-w-[120px] truncate"
-                    title={h}
-                  >
-                    {h}
+            <div className="overflow-y-auto p-6 space-y-5 pos-dark-scroll flex-1">
+              <section>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <h4 className="font-head font-semibold text-white">1. Match CSV columns</h4>
+                  <span className="text-xs" style={{ color: posTheme.textMuted }}>
+                    Product name, selling price, and a category are required
                   </span>
-                  <select
-                    className="pos-glass-select flex-1 min-w-[200px] text-sm"
-                    value={columnMap[h] || ''}
-                    onChange={(e) => setColumnMap({ ...columnMap, [h]: e.target.value })}
-                  >
-                    {IMPORT_FIELD_OPTIONS.map((opt) => (
-                      <option key={opt.value || 'ignore'} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
                 </div>
-              ))}
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                  {csvHeaders.map((header) => (
+                    <label
+                      key={header}
+                      className="rounded-xl p-3 min-w-0"
+                      style={{ background: 'rgba(255,255,255,0.035)', border: `1px solid ${posTheme.panelBorder}` }}
+                    >
+                      <span className="block text-xs font-mono font-semibold text-white truncate mb-2" title={header}>
+                        {header}
+                      </span>
+                      <select
+                        className="pos-glass-select w-full text-sm"
+                        value={columnMap[header] || ''}
+                        onChange={(e) => {
+                          const value = e.target.value
+                          const alreadyUsed = Object.entries(columnMap).some(
+                            ([otherHeader, field]) => otherHeader !== header && field === value && value
+                          )
+                          if (alreadyUsed) {
+                            toast.error('Each product field can be mapped from only one CSV column')
+                            return
+                          }
+                          setColumnMap((current) => ({ ...current, [header]: value }))
+                          setImportError('')
+                          setImportFailures([])
+                        }}
+                      >
+                        {PRODUCT_IMPORT_FIELD_OPTIONS.map((option) => {
+                          const usedElsewhere = Object.entries(columnMap).some(
+                            ([otherHeader, field]) =>
+                              otherHeader !== header && field === option.value && option.value
+                          )
+                          return (
+                            <option
+                              key={option.value || 'ignore'}
+                              value={option.value}
+                              disabled={usedElsewhere}
+                            >
+                              {option.label}
+                            </option>
+                          )
+                        })}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              </section>
+
+              <section>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <h4 className="font-head font-semibold text-white">2. Review products before importing</h4>
+                  <div className="text-xs tabular-nums" style={{ color: posTheme.textMuted }}>
+                    {importPreview.rows.filter((row) => row.errors.length === 0).length} ready ·{' '}
+                    {importPreview.rows.filter((row) => row.errors.length > 0).length} with errors
+                  </div>
+                </div>
+
+                {importPreview.mappingErrors.length > 0 && (
+                  <div
+                    className="rounded-xl px-4 py-3 mb-3 text-sm"
+                    style={{
+                      color: '#fecaca',
+                      background: 'rgba(248,113,113,0.10)',
+                      border: '1px solid rgba(248,113,113,0.28)',
+                    }}
+                  >
+                    {importPreview.mappingErrors.map((error) => <div key={error}>{error}</div>)}
+                  </div>
+                )}
+                {importError && (
+                  <div
+                    className="rounded-xl px-4 py-3 mb-3 text-sm"
+                    style={{
+                      color: '#fecaca',
+                      background: 'rgba(248,113,113,0.10)',
+                      border: '1px solid rgba(248,113,113,0.28)',
+                    }}
+                  >
+                    {importError}
+                    {importFailures.length > 0 && (
+                      <ul className="mt-2 space-y-1">
+                        {importFailures.map((failure, index) => (
+                          <li key={`${failure.row || index}-${index}`}>
+                            Row {failure.row || '—'}{failure.name ? ` (${failure.name})` : ''}: {failure.error}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                <div
+                  className="overflow-auto rounded-xl max-h-[44vh]"
+                  style={{ border: `1px solid ${posTheme.panelBorder}` }}
+                >
+                  <table className="w-full min-w-[1050px] text-sm">
+                    <thead
+                      className="sticky top-0 z-10"
+                      style={{ background: '#1b3352', boxShadow: `0 1px 0 ${posTheme.panelBorder}` }}
+                    >
+                      <tr className="text-left whitespace-nowrap" style={{ color: posTheme.textMuted }}>
+                        <th className="px-3 py-3 font-semibold">Row</th>
+                        <th className="px-3 py-3 font-semibold">Product</th>
+                        <th className="px-3 py-3 font-semibold">Leaf category</th>
+                        <th className="px-3 py-3 font-semibold text-right">List price</th>
+                        <th className="px-3 py-3 font-semibold text-right">Cost</th>
+                        <th className="px-3 py-3 font-semibold text-right">Minimum</th>
+                        <th className="px-3 py-3 font-semibold">Variant</th>
+                        <th className="px-3 py-3 font-semibold text-right">Opening stock</th>
+                        <th className="px-3 py-3 font-semibold">SKU / barcode</th>
+                        <th className="px-3 py-3 font-semibold">Validation</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {importPreview.rows.map((row) => (
+                        <tr
+                          key={row.rowNumber}
+                          className="border-t align-top"
+                          style={{
+                            borderColor: posTheme.panelBorder,
+                            background: row.errors.length ? 'rgba(248,113,113,0.035)' : 'transparent',
+                          }}
+                        >
+                          <td className="px-3 py-3 tabular-nums" style={{ color: posTheme.textMuted }}>
+                            {row.rowNumber}
+                          </td>
+                          <td className="px-3 py-3 text-white font-medium">{row.data.name || '—'}</td>
+                          <td className="px-3 py-3" style={{ color: posTheme.textSecondary }}>
+                            {row.data.category_label || '—'}
+                          </td>
+                          <td className="px-3 py-3 text-right tabular-nums text-white">
+                            {row.data.price == null ? '—' : row.data.price.toLocaleString()}
+                          </td>
+                          <td className="px-3 py-3 text-right tabular-nums" style={{ color: posTheme.textSecondary }}>
+                            {row.data.cost_price == null ? '—' : row.data.cost_price.toLocaleString()}
+                          </td>
+                          <td className="px-3 py-3 text-right tabular-nums" style={{ color: posTheme.textSecondary }}>
+                            {row.data.minimum_sale_price == null ? '—' : row.data.minimum_sale_price.toLocaleString()}
+                          </td>
+                          <td className="px-3 py-3 text-white">{row.data.color} / {row.data.size}</td>
+                          <td className="px-3 py-3 text-right tabular-nums text-white">
+                            {row.data.stock_qty == null ? '—' : row.data.stock_qty.toLocaleString()}
+                          </td>
+                          <td className="px-3 py-3 text-xs" style={{ color: posTheme.textSecondary }}>
+                            {row.data.sku && <div>SKU: {row.data.sku}</div>}
+                            {row.data.barcode && <div>Barcode: {row.data.barcode}</div>}
+                            {!row.data.sku && !row.data.barcode && '—'}
+                          </td>
+                          <td className="px-3 py-3 min-w-[190px]">
+                            {row.errors.length === 0 ? (
+                              <span className="text-xs font-semibold" style={{ color: '#86efac' }}>Ready</span>
+                            ) : (
+                              <ul className="space-y-1 text-xs" style={{ color: '#fca5a5' }}>
+                                {row.errors.map((error) => <li key={error}>{error}</li>)}
+                              </ul>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-xs mt-3" style={{ color: posTheme.textMuted }}>
+                  Import is all-or-nothing: if a row conflicts with existing data, no products will be added.
+                </p>
+              </section>
             </div>
-            <div className="px-6 py-4 border-t flex justify-end gap-3" style={{ borderColor: posTheme.panelBorder }}>
-              <button type="button" className="pos-btn-ghost px-5 py-2.5 rounded-xl" onClick={() => setImportOpen(false)}>
+            <div className="px-6 py-4 border-t flex flex-wrap justify-end gap-3" style={{ borderColor: posTheme.panelBorder }}>
+              <button type="button" className="pos-btn-ghost px-5 py-2.5 rounded-xl" onClick={closeImport}>
                 Cancel
               </button>
               <button
                 type="button"
                 className="pos-btn-gold px-5 py-2.5 rounded-xl font-bold"
-                disabled={importing}
+                disabled={importing || !canImport}
                 onClick={runCsvImport}
               >
-                {importing ? 'Importing…' : `Import ${csvRows.length} rows`}
+                {importing ? 'Importing…' : `Import ${csvRows.length} product(s)`}
               </button>
             </div>
           </div>

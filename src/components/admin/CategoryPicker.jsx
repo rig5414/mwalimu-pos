@@ -8,6 +8,7 @@ export default function CategoryPicker({
   leaves = [],
   placeholder = 'Select category…',
   hint,
+  currentValueLabel,
 }) {
   const [query, setQuery] = useState('')
 
@@ -48,6 +49,9 @@ export default function CategoryPicker({
 
       <select className="pos-glass-select" value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">{placeholder}</option>
+        {value && !selected && (
+          <option value={value}>{currentValueLabel || 'Current category (not in selectable list)'}</option>
+        )}
         {filtered.map((cat) => (
           <option key={cat.id} value={cat.id}>
             {optionLabel(cat, { showType: true })}

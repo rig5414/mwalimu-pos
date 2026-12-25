@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useToast } from '../../hooks/useToast'
 import ReceiptPreview from '../../components/pos/ReceiptPreview'
+import { formatShopDateTime } from '../../lib/dateTime'
+import { getBusinessProfile } from '../../lib/businessProfile'
 import { posTheme } from '../../styles/posTheme'
 
 function matchesSaleSearch(sale, rawSearch) {
@@ -31,6 +33,41 @@ function matchesSaleSearch(sale, rawSearch) {
   if (amountStr.includes(raw.replace(/,/g, ''))) return true
 
   return false
+}
+
+function summarizeSalePricing(sale) {
+  const items = Array.isArray(sale?.items) ? sale.items : []
+  const knownListItems = items.filter((item) => item.list_unit_price_at_sale != null)
+  const totalUnits = knownListItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0)
+  const listTotal = knownListItems.reduce(
+    (sum, item) => sum + Number(item.list_unit_price_at_sale) * Number(item.quantity || 0),
+    0
+  )
+  const discountTotal = knownListItems.reduce(
+    (sum, item) => sum + Math.max(0, Number(item.list_unit_price_at_sale) - Number(item.unit_price)) * Number(item.quantity || 0),
+    0
+  )
+  const unitsAtMinimum = knownListItems.reduce((sum, item) => {
+    const atMinimum = item.minimum_unit_price_at_sale != null &&
+      Number(item.unit_price) <= Number(item.minimum_unit_price_at_sale) + 0.000001
+    return sum + (atMinimum ? Number(item.quantity || 0) : 0)
+  }, 0)
+  const knownCostItems = items.filter((item) => item.cost_unit_price_at_sale != null)
+  const knownCostUnits = knownCostItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0)
+  const knownGrossProfit = knownCostItems.reduce(
+    (sum, item) => sum + (Number(item.unit_price) - Number(item.cost_unit_price_at_sale)) * Number(item.quantity || 0),
+    0
+  )
+
+  return {
+    hasSnapshots: knownListItems.length > 0,
+    totalUnits,
+    discountTotal,
+    discountPercent: listTotal > 0 ? (discountTotal / listTotal) * 100 : 0,
+    unitsAtMinimum,
+    knownCostUnits,
+    knownGrossProfit,
+  }
 }
 
 export default function SalesPage() {
@@ -88,6 +125,7 @@ export default function SalesPage() {
   }, [selectedId])
 
   const totalListed = sales.reduce((s, r) => s + (r.total || 0), 0)
+  const priceReview = useMemo(() => summarizeSalePricing(detail), [detail])
 
   const handleReprint = async () => {
     if (!detail) return
@@ -103,6 +141,7 @@ export default function SalesPage() {
       created_at: detail.created_at,
       client_name: detail.client_name,
       payment_method: detail.payment_method,
+      businessProfile: getBusinessProfile(),
     }
     if (window.api?.print?.receipt) {
       const res = await window.api.print.receipt(payload)
@@ -146,7 +185,7 @@ export default function SalesPage() {
             </p>
             <h1 className="font-head font-bold text-xl text-white">Sales History</h1>
             <p className="text-sm mt-0.5" style={{ color: posTheme.textMuted }}>
-              {sales.length} receipts · KES {totalListed.toLocaleString()}
+              {sales.length} receipts · Ksh. {totalListed.toLocaleString()}
             </p>
           </div>
 
@@ -206,14 +245,22 @@ export default function SalesPage() {
                   </span>
                 </div>
                 <p className="text-xs mt-1" style={{ color: posTheme.textMuted }}>
-                  {new Date(s.created_at).toLocaleString('en-KE')}
+                  {formatShopDateTime(s.created_at)}
                 </p>
                 <p className="text-sm mt-2" style={{ color: posTheme.textSecondary }}>
                   Client: {s.client_name || 'Walk-in'}
                 </p>
                 <p className="text-lg font-head font-extrabold mt-2" style={{ color: posTheme.gold }}>
-                  KES {s.total?.toLocaleString()}
+                  KSH. {s.total?.toLocaleString()}
                 </p>
+                {Number(s.discount_total) > 0 && (
+                  <p className="text-xs font-semibold mt-1" style={{ color: posTheme.warnText }}>
+                    Discount KSH. {Number(s.discount_total).toLocaleString()}
+                    {Number(s.list_total) > 0
+                      ? ` (${((Number(s.discount_total) / Number(s.list_total)) * 100).toFixed(1)}%)`
+                      : ''}
+                  </p>
+                )}
               </button>
             ))}
           </div>
@@ -239,7 +286,7 @@ export default function SalesPage() {
                   <div>
                     <h2 className="font-head font-bold text-lg text-white">Receipt {detail.receipt_no}</h2>
                     <p className="text-xs mt-1" style={{ color: posTheme.textMuted }}>
-                      {new Date(detail.created_at).toLocaleString('en-KE')}
+                      {formatShopDateTime(detail.created_at)}
                     </p>
                   </div>
                   <button
@@ -252,6 +299,40 @@ export default function SalesPage() {
                 </div>
 
                 <div className="flex-1 overflow-y-auto p-4 pos-dark-scroll">
+                  <section
+                    className="rounded-xl p-4 mb-4"
+                    style={{ background: 'rgba(255,255,255,0.05)', border: `1px solid ${posTheme.panelBorder}` }}
+                  >
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-white mb-2">Internal pricing review</h3>
+                    {!priceReview.hasSnapshots ? (
+                      <p className="text-xs" style={{ color: posTheme.textMuted }}>
+                        Legacy sale: negotiated prices and item costs were not captured.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-3 text-xs">
+                        <div>
+                          <p style={{ color: posTheme.textMuted }}>Discount from list</p>
+                          <p className="font-bold mt-1" style={{ color: posTheme.gold }}>
+                            Ksh. {priceReview.discountTotal.toLocaleString()} ({priceReview.discountPercent.toFixed(1)}%)
+                          </p>
+                        </div>
+                        <div>
+                          <p style={{ color: posTheme.textMuted }}>Units sold at configured minimum</p>
+                          <p className="font-bold mt-1 text-white">
+                            {priceReview.unitsAtMinimum} / {priceReview.totalUnits}
+                          </p>
+                        </div>
+                        <div className="col-span-2">
+                          <p style={{ color: posTheme.textMuted }}>Gross profit on known costs</p>
+                          <p className="font-bold mt-1" style={{ color: posTheme.successText }}>
+                            {priceReview.knownCostUnits
+                              ? `Ksh. ${priceReview.knownGrossProfit.toLocaleString()} (${priceReview.knownCostUnits} units with saved cost)`
+                              : 'Unavailable — no cost snapshot'}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </section>
                   <ReceiptPreview sale={detail} monochrome />
                 </div>
 

@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld('api', {
     getTree:     ()     => invoke('categories:getTree'),
     getLeaves:   ()     => invoke('categories:getLeaves'),
     getProductLeaves: () => invoke('categories:getProductLeaves'),
-    getBrowseTree: ()   => invoke('categories:getBrowseTree'),
+    getBrowseTree: (filters) => invoke('categories:getBrowseTree', filters),
     create:      (data) => invoke('categories:create', data),
     update:      (data) => invoke('categories:update', data),
     delete:      (id)   => invoke('categories:delete', id),
@@ -48,7 +48,7 @@ contextBridge.exposeInMainWorld('api', {
 
   // ── Stock ─────────────────────────────────────────────────────────────────
   stock: {
-    getAll:       ()        => invoke('stock:getAll'),
+    getAll:       (filters) => invoke('stock:getAll', filters),
     addStock:     (data)    => invoke('stock:add', data),       // shopkeeper + admin
     removeStock:  (data)    => invoke('stock:remove', data),    // admin only
     getLowStock:  ()        => invoke('stock:getLow'),
@@ -103,6 +103,8 @@ contextBridge.exposeInMainWorld('api', {
     salesByCategory: (range) => invoke('reports:salesByCategory', range),
     inventorySummary: ()   => invoke('reports:inventorySummary'),
     itemsSoldInRange: (range) => invoke('reports:itemsSoldInRange', range),
+    manager: (range) => invoke('reports:manager', range),
+    movements: (range) => invoke('reports:movements', range),
   },
 
   // ── POS pinned favorites ───────────────────────────────────────────────────

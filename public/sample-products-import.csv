@@ -1,0 +1,9 @@
+Product name,Category,Cost price,Selling price,Minimum selling price,Barcode,Variant color,Variant size,Opening stock quantity,SKU,Description
+CSV Demo White Shirt Size 8,School Uniforms / Shirts,380,650,500,,White,8,6,DEMO-CSV-SHIRT-W-08,"Sample uniform shirt, size 8"
+CSV Demo White Shirt Size 10,School Uniforms / Shirts,380,650,500,,White,10,8,DEMO-CSV-SHIRT-W-10,"Sample uniform shirt, size 10"
+CSV Demo Blue Shirt Size 12,School Uniforms / Shirts,400,680,520,,Blue,12,5,DEMO-CSV-SHIRT-B-12,"Sample uniform shirt, size 12"
+CSV Demo Blue Shirt Size 14,School Uniforms / Shirts,400,680,520,,Blue,14,4,DEMO-CSV-SHIRT-B-14,"Sample uniform shirt, size 14"
+CSV Demo Checked Dress Size 8,School Uniforms / Dresses,620,950,760,,Blue check,8,5,DEMO-CSV-DRESS-C-08,"Sample checked dress, size 8"
+CSV Demo Checked Dress Size 10,School Uniforms / Dresses,620,950,760,,Blue check,10,6,DEMO-CSV-DRESS-C-10,"Sample checked dress, size 10"
+CSV Demo Plain Dress Size 12,School Uniforms / Dresses,600,900,720,,White,12,4,DEMO-CSV-DRESS-P-12,"Sample plain dress, size 12"
+CSV Demo Plain Dress Size 14,School Uniforms / Dresses,600,900,720,,White,14,3,DEMO-CSV-DRESS-P-14,"Sample plain dress, size 14"

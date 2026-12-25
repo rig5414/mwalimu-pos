@@ -200,6 +200,55 @@ export default function StockPageSK() {
     boxShadow: posTheme.cardShadow,
   }
 
+  const renderVariantCard = (item) => {
+    const level = stockLevel(item.stock_qty)
+    const pathLine = getDisplayBreadcrumb(item)
+    return (
+      <div key={item.id} className="p-4 relative overflow-hidden flex flex-col justify-between" style={cardStyle}>
+        <div>
+          <p className="font-bold text-sm mb-0.5" style={{ color: posTheme.text }}>
+            {item.product_name}
+          </p>
+          {pathLine ? (
+            <p className="text-[10px] mb-2 line-clamp-2 leading-snug" style={{ color: posTheme.textMuted }} title={pathLine}>
+              {pathLine}
+            </p>
+          ) : null}
+          <p className="text-xs mb-3 flex items-center gap-1.5" style={{ color: posTheme.textMuted }}>
+            {item.color && (
+              <>
+                <span
+                  className="w-2.5 h-2.5 rounded-full"
+                  style={{ backgroundColor: item.color_hex || '#888', border: '1px solid rgba(255,255,255,0.3)' }}
+                />
+                {item.color} ·{' '}
+              </>
+            )}
+            Size {item.size}
+          </p>
+        </div>
+        <div>
+          <div className="h-1.5 rounded-full overflow-hidden mb-1.5" style={{ background: posTheme.trackBg }}>
+            <div className="h-full rounded-full transition-all" style={{ width: `${level.pct}%`, background: level.barColor }} />
+          </div>
+          <p className="text-xs font-semibold mb-3" style={{ color: level.color }}>
+            {level.label}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setAddingTo(item)
+              setQty(10)
+            }}
+            className="w-full min-h-[44px] py-2 rounded-xl text-sm font-semibold cursor-pointer pos-btn-gold"
+          >
+            + Add Stock
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="h-full overflow-y-auto p-5 pos-dark-scroll">
       <div className="flex items-center justify-between mb-5 flex-wrap gap-3">
@@ -248,19 +297,20 @@ export default function StockPageSK() {
         </div>
       </div>
 
-      {viewType === 'folders' && (
+      {(viewType === 'folders' || viewType === 'mixed') && (
         <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
-          {currentLevelItems.map((folder) => {
-            const level = stockLevel(folder.total_qty)
+          {currentLevelItems.map((item) => {
+            if (item.isVariant) return renderVariantCard(item)
+            const level = stockLevel(item.total_qty)
             return (
               <div
-                key={folder.id}
+                key={item.id}
                 role="button"
                 tabIndex={0}
                 className="p-4 cursor-pointer transition-all flex flex-col justify-between min-h-[100px] stock-folder-card"
                 style={cardStyle}
-                onClick={() => setPath([...path, folder.id])}
-                onKeyDown={(ev) => ev.key === 'Enter' && setPath([...path, folder.id])}
+                onClick={() => setPath([...path, item.id])}
+                onKeyDown={(ev) => ev.key === 'Enter' && setPath([...path, item.id])}
               >
                 <div>
                   <div
@@ -272,10 +322,10 @@ export default function StockPageSK() {
                     </svg>
                   </div>
                   <p className="font-bold text-sm mb-0.5 line-clamp-1" style={{ color: posTheme.text }}>
-                    {folder.name}
+                    {item.name}
                   </p>
                   <p className="text-xs mb-4" style={{ color: posTheme.textMuted }}>
-                    {folder.itemsCount} items inside
+                    {item.itemsCount} variants inside
                   </p>
                 </div>
                 <div>
@@ -283,7 +333,7 @@ export default function StockPageSK() {
                     <div className="h-full rounded-full transition-all" style={{ width: `${level.pct}%`, background: level.barColor }} />
                   </div>
                   <p className="text-xs font-semibold" style={{ color: level.color }}>
-                    {folder.total_qty} total units
+                    {item.total_qty} total units
                   </p>
                 </div>
               </div>
@@ -294,54 +344,7 @@ export default function StockPageSK() {
 
       {viewType === 'variants' && (
         <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
-          {currentLevelItems.map((item) => {
-            const level = stockLevel(item.stock_qty)
-            const pathLine = getDisplayBreadcrumb(item)
-            return (
-              <div key={item.id} className="p-4 relative overflow-hidden flex flex-col justify-between" style={cardStyle}>
-                <div>
-                  <p className="font-bold text-sm mb-0.5" style={{ color: posTheme.text }}>
-                    {item.product_name}
-                  </p>
-                  {pathLine ? (
-                    <p className="text-[10px] mb-2 line-clamp-2 leading-snug" style={{ color: posTheme.textMuted }} title={pathLine}>
-                      {pathLine}
-                    </p>
-                  ) : null}
-                  <p className="text-xs mb-3 flex items-center gap-1.5" style={{ color: posTheme.textMuted }}>
-                    {item.color && (
-                      <>
-                        <span
-                          className="w-2.5 h-2.5 rounded-full"
-                          style={{ backgroundColor: item.color_hex || '#888', border: '1px solid rgba(255,255,255,0.3)' }}
-                        />
-                        {item.color} ·{' '}
-                      </>
-                    )}
-                    Size {item.size}
-                  </p>
-                </div>
-                <div>
-                  <div className="h-1.5 rounded-full overflow-hidden mb-1.5" style={{ background: posTheme.trackBg }}>
-                    <div className="h-full rounded-full transition-all" style={{ width: `${level.pct}%`, background: level.barColor }} />
-                  </div>
-                  <p className="text-xs font-semibold mb-3" style={{ color: level.color }}>
-                    {level.label}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAddingTo(item)
-                      setQty(10)
-                    }}
-                    className="w-full min-h-[44px] py-2 rounded-xl text-sm font-semibold cursor-pointer pos-btn-gold"
-                  >
-                    + Add Stock
-                  </button>
-                </div>
-              </div>
-            )
-          })}
+          {currentLevelItems.map(renderVariantCard)}
         </div>
       )}
 

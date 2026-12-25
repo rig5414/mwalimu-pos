@@ -1,10 +1,15 @@
+import { useEffect, useState } from 'react'
 import { useCartStore } from '../../store/cartStore'
+import { useToast } from '../../hooks/useToast'
 import { posTheme } from '../../styles/posTheme'
 
 export default function CartPanel({ onCheckout }) {
-  const { items, customerName, setCustomerName, updateQty, clear } = useCartStore()
+  const { items, customerName, setCustomerName, updateQty, updatePrice, clear } = useCartStore()
+  const toast = useToast()
 
   const subtotal = items.reduce((s, i) => s + i.price * i.qty, 0)
+  const listSubtotal = items.reduce((s, i) => s + i.listPrice * i.qty, 0)
+  const discount = Math.max(0, listSubtotal - subtotal)
   const itemCount = items.reduce((s, i) => s + i.qty, 0)
 
   return (
@@ -44,7 +49,13 @@ export default function CartPanel({ onCheckout }) {
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
             {items.map((item) => (
-              <CartItem key={item.key} item={item} onUpdateQty={updateQty} />
+              <CartItem
+                key={item.key}
+                item={item}
+                onUpdateQty={updateQty}
+                onUpdatePrice={updatePrice}
+                toast={toast}
+              />
             ))}
           </div>
         )}
@@ -52,13 +63,15 @@ export default function CartPanel({ onCheckout }) {
 
       <div style={s.totals}>
         <div style={s.totalRow}>
-          <span style={s.totalLabel}>Subtotal</span>
-          <span style={s.totalValue}>KES {subtotal.toLocaleString()}</span>
+          <span style={s.totalLabel}>List subtotal</span>
+          <span style={s.totalValue}>KES {listSubtotal.toLocaleString()}</span>
         </div>
-        <div style={s.totalRow}>
-          <span style={s.totalLabel}>Tax (0%)</span>
-          <span style={s.totalValue}>KES 0</span>
-        </div>
+        {discount > 0 && (
+          <div style={s.totalRow}>
+            <span style={s.discountLabel}>Negotiated discount</span>
+            <span style={s.discountValue}>− KES {discount.toLocaleString()}</span>
+          </div>
+        )}
         <div style={s.divider} />
         <div style={s.totalRow}>
           <span style={{ ...s.totalLabel, color: posTheme.text, fontWeight: 700, fontSize: '0.95rem' }}>
@@ -102,34 +115,90 @@ export default function CartPanel({ onCheckout }) {
   )
 }
 
-function CartItem({ item, onUpdateQty }) {
+function CartItem({ item, onUpdateQty, onUpdatePrice, toast }) {
+  const [priceInput, setPriceInput] = useState(String(item.price))
+
+  useEffect(() => {
+    setPriceInput(String(item.price))
+  }, [item.price])
+
+  const commitPrice = () => {
+    const price = Number(priceInput)
+    if (!Number.isFinite(price) || price < item.minimumPrice || price > item.listPrice) {
+      toast.error(`Agreed price must be between KES ${item.minimumPrice.toLocaleString()} and KES ${item.listPrice.toLocaleString()}`)
+      setPriceInput(String(item.price))
+      return
+    }
+    onUpdatePrice(item.key, price)
+  }
+
+  const discount = Math.max(0, (item.listPrice - item.price) * item.qty)
+
   return (
     <div style={ci.row} className="cart-item-row">
-      <span style={ci.icon}>{item.icon || '📦'}</span>
-
-      <div style={ci.info}>
-        <p style={ci.name}>{item.productName}</p>
-        <p style={ci.meta}>
-          {item.color} · Size {item.size}
-        </p>
-        <p style={ci.unitPrice}>KES {item.price?.toLocaleString()} ea.</p>
+      <div style={ci.topRow}>
+        <span style={ci.icon}>{item.icon || '📦'}</span>
+        <div style={ci.info}>
+          <p style={ci.name}>{item.productName}</p>
+          <p style={ci.meta}>
+            {item.color} · Size {item.size}
+          </p>
+        </div>
+        <p style={ci.lineTotal}>KES {(item.price * item.qty).toLocaleString()}</p>
       </div>
 
-      <div style={ci.qtyRow}>
-        <button
-          type="button"
-          onClick={() => onUpdateQty(item.key, item.qty - 1)}
-          style={{ ...ci.qtyBtn, ...(item.qty === 1 ? ci.qtyBtnDel : {}) }}
-        >
-          {item.qty === 1 ? '×' : '−'}
-        </button>
-        <span style={ci.qtyNum}>{item.qty}</span>
-        <button type="button" onClick={() => onUpdateQty(item.key, item.qty + 1)} style={ci.qtyBtn}>
-          +
-        </button>
+      <div style={ci.priceRow}>
+        <div>
+          <p style={ci.listPrice}>List: KES {item.listPrice.toLocaleString()} each</p>
+          <p style={ci.minimumPrice}>Minimum: KES {item.minimumPrice.toLocaleString()} each</p>
+          <label style={ci.agreedLabel}>
+            Agreed each
+            <input
+              type="number"
+              min={item.minimumPrice}
+              max={item.listPrice}
+              step="any"
+              value={priceInput}
+              onChange={(event) => setPriceInput(event.target.value)}
+              onBlur={commitPrice}
+              disabled={item.minimumPrice >= item.listPrice}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur()
+                if (event.key === 'Escape') setPriceInput(String(item.price))
+              }}
+              aria-label={`Agreed unit price for ${item.productName}`}
+              style={{
+                ...ci.priceInput,
+                ...(item.minimumPrice >= item.listPrice ? ci.priceInputDisabled : {}),
+              }}
+            />
+          </label>
+          {item.minimumPrice >= item.listPrice && (
+            <p style={ci.priceFloorNote}>Price reductions are disabled for this product.</p>
+          )}
+        </div>
+        <div style={ci.qtyRow}>
+          <button
+            type="button"
+            onClick={() => onUpdateQty(item.key, item.qty - 1)}
+            style={{ ...ci.qtyBtn, ...(item.qty === 1 ? ci.qtyBtnDel : {}) }}
+            aria-label={item.qty === 1 ? `Remove ${item.productName}` : `Decrease ${item.productName} quantity`}
+          >
+            {item.qty === 1 ? '×' : '−'}
+          </button>
+          <span style={ci.qtyNum}>{item.qty}</span>
+          <button
+            type="button"
+            onClick={() => onUpdateQty(item.key, item.qty + 1)}
+            style={ci.qtyBtn}
+            aria-label={`Increase ${item.productName} quantity`}
+          >
+            +
+          </button>
+        </div>
       </div>
 
-      <p style={ci.lineTotal}>KES {(item.price * item.qty).toLocaleString()}</p>
+      {discount > 0 && <p style={ci.discount}>Discount on line: KES {discount.toLocaleString()}</p>}
 
       <style>{`
         .cart-item-row:hover { background: rgba(255,255,255,0.12) !important; }
@@ -244,6 +313,15 @@ const s = {
     fontSize: '0.8rem',
     color: posTheme.textMuted,
   },
+  discountLabel: {
+    fontSize: '0.8rem',
+    color: posTheme.successText,
+  },
+  discountValue: {
+    fontSize: '0.8rem',
+    color: posTheme.successText,
+    fontWeight: 600,
+  },
   totalValue: {
     fontSize: '0.8rem',
     color: posTheme.textSecondary,
@@ -299,13 +377,19 @@ const s = {
 const ci = {
   row: {
     display: 'flex',
-    alignItems: 'center',
-    gap: '0.5rem',
+    flexDirection: 'column',
+    gap: '0.45rem',
     padding: '0.55rem 0.6rem',
     borderRadius: '12px',
     background: 'rgba(255,255,255,0.08)',
     border: `1px solid ${posTheme.panelBorder}`,
     transition: 'background 0.15s',
+  },
+  topRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.5rem',
+    minWidth: 0,
   },
   icon: {
     fontSize: '1.2rem',
@@ -334,11 +418,59 @@ const ci = {
     color: posTheme.textMuted,
     margin: '0.1rem 0',
   },
-  unitPrice: {
-    fontSize: '0.7rem',
-    color: 'rgba(232,160,32,0.9)',
-    fontWeight: 600,
+  priceRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '0.4rem',
+    paddingLeft: '2.6rem',
+  },
+  listPrice: {
+    fontSize: '0.68rem',
+    color: posTheme.textMuted,
+    margin: '0 0 0.15rem',
+  },
+  minimumPrice: {
+    fontSize: '0.68rem',
+    color: posTheme.gold,
+    margin: '0 0 0.35rem',
+  },
+  agreedLabel: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.35rem',
+    fontSize: '0.68rem',
+    fontWeight: 700,
+    color: posTheme.textSecondary,
+  },
+  priceInput: {
+    width: '82px',
+    minHeight: '32px',
+    boxSizing: 'border-box',
+    padding: '0.25rem 0.35rem',
+    borderRadius: '7px',
+    border: `1px solid ${posTheme.inputBorder}`,
+    background: posTheme.inputBg,
+    color: posTheme.gold,
+    fontSize: '0.8rem',
+    fontWeight: 700,
+    textAlign: 'right',
+  },
+  priceInputDisabled: {
+    opacity: 0.55,
+    cursor: 'not-allowed',
+  },
+  priceFloorNote: {
+    fontSize: '0.62rem',
+    color: posTheme.textMuted,
+    margin: '0.3rem 0 0',
+  },
+  discount: {
     margin: 0,
+    paddingLeft: '2.6rem',
+    fontSize: '0.68rem',
+    fontWeight: 600,
+    color: posTheme.successText,
   },
   qtyRow: {
     display: 'flex',

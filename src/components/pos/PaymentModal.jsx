@@ -19,6 +19,8 @@ export default function PaymentModal({ onClose, onComplete, userId }) {
   const [loading, setLoading] = useState(false)
 
   const subtotal = items.reduce((s, i) => s + i.price * i.qty, 0)
+  const listSubtotal = items.reduce((s, i) => s + i.listPrice * i.qty, 0)
+  const discountTotal = Math.max(0, listSubtotal - subtotal)
   const total = subtotal
   const received = parseFloat(cashReceived) || 0
   const change = Math.max(0, received - total)
@@ -37,12 +39,8 @@ export default function PaymentModal({ onClose, onComplete, userId }) {
         client_name: customerName || 'Walk-in',
         items: items.map((i) => ({
           variant_id: i.variantId,
-          product_name: i.productName,
-          color: i.color,
-          size: i.size,
           quantity: i.qty,
           unit_price: i.price,
-          total_price: i.price * i.qty,
         })),
         payment_method: method,
         amount_paid: method === 'cash' ? received : total,
@@ -60,13 +58,33 @@ export default function PaymentModal({ onClose, onComplete, userId }) {
         saleResult = {
           receipt_no: 'MU-' + String(Math.floor(Math.random() * 999999)).padStart(6, '0'),
           total,
+          subtotal,
+          discount_total: discountTotal,
           change_given: change,
           payment_method: method,
+          items: items.map((item) => ({
+            product_name: item.productName,
+            color: item.color,
+            size: item.size,
+            quantity: item.qty,
+            unit_price: item.price,
+            total_price: item.price * item.qty,
+            list_unit_price_at_sale: item.listPrice,
+          })),
         }
       }
 
       clear()
-      onComplete({ ...saleResult, items, customerName, method, change, total })
+      onComplete({
+        ...saleResult,
+        items: saleResult.items,
+        customerName,
+        method,
+        change: saleResult.change_given ?? change,
+        total: saleResult.total ?? total,
+        subtotal: saleResult.subtotal ?? subtotal,
+        discount_total: saleResult.discount_total ?? discountTotal,
+      })
     } catch (err) {
       toast.error('Payment failed: ' + err.message)
     } finally {
@@ -95,6 +113,11 @@ export default function PaymentModal({ onClose, onComplete, userId }) {
           <p className="font-head font-extrabold text-4xl mt-3" style={{ color: posTheme.gold }}>
             KES {total.toLocaleString()}
           </p>
+          {discountTotal > 0 && (
+            <p className="text-sm font-semibold mt-2" style={{ color: posTheme.successText }}>
+              Negotiated discount: KES {discountTotal.toLocaleString()}
+            </p>
+          )}
         </div>
 
         <div className="p-7 space-y-5">

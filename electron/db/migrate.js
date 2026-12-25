@@ -51,6 +51,7 @@ module.exports = function migrate(db) {
       icon          TEXT,
       cost_price    REAL NOT NULL DEFAULT 0,
       price         REAL NOT NULL DEFAULT 0,
+      minimum_sale_price REAL,
       barcode       TEXT UNIQUE,
       description   TEXT,
       is_active     INTEGER NOT NULL DEFAULT 1,
@@ -104,7 +105,9 @@ module.exports = function migrate(db) {
       card_ref        TEXT,
       status          TEXT NOT NULL DEFAULT 'completed' CHECK(status IN ('completed','voided')),
       served_by       TEXT REFERENCES users(id),
-      created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+      pricing_source  TEXT NOT NULL DEFAULT 'legacy'
+        CHECK(pricing_source IN ('legacy','captured','admin_verified'))
     );
 
     CREATE TABLE IF NOT EXISTS sale_items (
@@ -116,7 +119,10 @@ module.exports = function migrate(db) {
       size          TEXT,
       quantity      INTEGER NOT NULL,
       unit_price    REAL NOT NULL,
-      total_price   REAL NOT NULL
+      total_price   REAL NOT NULL,
+      list_unit_price_at_sale REAL,
+      minimum_unit_price_at_sale REAL,
+      cost_unit_price_at_sale REAL
     );
 
     CREATE TABLE IF NOT EXISTS sync_log (
@@ -262,6 +268,42 @@ module.exports = function migrate(db) {
     db.exec('PRAGMA user_version = 10')
     version = 10
     console.log('✅ Database upgraded to v10 (users soft-delete lifecycle columns)')
+  }
+
+  if (version < 11) {
+    const runV11 = db.transaction(() => {
+      if (!columnExists('sale_items', 'list_unit_price_at_sale')) {
+        db.exec('ALTER TABLE sale_items ADD COLUMN list_unit_price_at_sale REAL')
+      }
+      if (!columnExists('sale_items', 'cost_unit_price_at_sale')) {
+        db.exec('ALTER TABLE sale_items ADD COLUMN cost_unit_price_at_sale REAL')
+      }
+      if (!columnExists('sales', 'pricing_source')) {
+        db.exec(`
+          ALTER TABLE sales ADD COLUMN pricing_source TEXT NOT NULL DEFAULT 'legacy'
+          CHECK(pricing_source IN ('legacy','captured','admin_verified'))
+        `)
+      }
+      db.exec('PRAGMA user_version = 11')
+    })
+    runV11()
+    version = 11
+    console.log('✅ Database upgraded to v11 (sale pricing snapshots)')
+  }
+
+  if (version < 12) {
+    const runV12 = db.transaction(() => {
+      if (!columnExists('products', 'minimum_sale_price')) {
+        db.exec('ALTER TABLE products ADD COLUMN minimum_sale_price REAL')
+      }
+      if (!columnExists('sale_items', 'minimum_unit_price_at_sale')) {
+        db.exec('ALTER TABLE sale_items ADD COLUMN minimum_unit_price_at_sale REAL')
+      }
+      db.exec('PRAGMA user_version = 12')
+    })
+    runV12()
+    version = 12
+    console.log('✅ Database upgraded to v12 (product price floors)')
   }
 
   const { v4: uuidv4 } = require('uuid')
