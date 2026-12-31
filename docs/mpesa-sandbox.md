@@ -4,7 +4,7 @@ The POS sends Daraja requests from Electron's main process. Do not put Daraja ke
 
 ## Configure sandbox values
 
-Merge the keys from `.env.example` into the existing ignored `.env`; do not overwrite existing credentials. Set the sandbox values from your Daraja app:
+Add these values to the ignored `.env` file for local development; preserve any existing credentials:
 
 - `MPESA_ENV=sandbox`
 - `MPESA_CONSUMER_KEY` and `MPESA_CONSUMER_SECRET`
