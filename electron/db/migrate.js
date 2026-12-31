@@ -134,6 +134,12 @@ module.exports = function migrate(db) {
       created_at  TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key         TEXT PRIMARY KEY,
+      value       TEXT NOT NULL,
+      updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sales_created    ON sales(created_at);
     CREATE INDEX IF NOT EXISTS idx_sale_items_sale  ON sale_items(sale_id);
     CREATE INDEX IF NOT EXISTS idx_variants_product ON product_variants(product_id);
@@ -306,27 +312,77 @@ module.exports = function migrate(db) {
     console.log('✅ Database upgraded to v12 (product price floors)')
   }
 
-  const { v4: uuidv4 } = require('uuid')
+  if (version < 13) {
+    const runV13 = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS mpesa_transactions (
+          id                  TEXT PRIMARY KEY,
+          merchant_request_id TEXT,
+          checkout_request_id TEXT UNIQUE,
+          callback_token_hash TEXT NOT NULL UNIQUE,
+          sale_id             TEXT REFERENCES sales(id),
+          initiated_by        TEXT REFERENCES users(id),
+          customer_name       TEXT,
+          phone_number        TEXT NOT NULL,
+          amount              INTEGER NOT NULL CHECK(amount > 0),
+          status              TEXT NOT NULL CHECK(status IN ('pending','succeeded','failed','cancelled','expired','review','confirmed')),
+          result_code         TEXT,
+          result_description  TEXT,
+          mpesa_receipt       TEXT,
+          transaction_date    TEXT,
+          provider_phone      TEXT,
+          provider_amount     INTEGER,
+          created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS mpesa_transaction_events (
+          id              TEXT PRIMARY KEY,
+          transaction_id  TEXT NOT NULL REFERENCES mpesa_transactions(id) ON DELETE CASCADE,
+          event_type      TEXT NOT NULL,
+          status          TEXT NOT NULL,
+          description     TEXT NOT NULL,
+          metadata_json   TEXT,
+          created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_mpesa_tx_created ON mpesa_transactions(created_at);
+        CREATE INDEX IF NOT EXISTS idx_mpesa_tx_status ON mpesa_transactions(status);
+        CREATE INDEX IF NOT EXISTS idx_mpesa_events_tx ON mpesa_transaction_events(transaction_id, created_at);
+      `)
+      db.exec('PRAGMA user_version = 13')
+    })
+    runV13()
+    version = 13
+    console.log('✅ Database upgraded to v13 (M-Pesa transaction audit)')
+  }
+
   const crypto = require('crypto')
-  const hashPin = (pin) => crypto.createHash('sha256').update(pin).digest('hex')
+  const uuidv4 = () => crypto.randomUUID()
+  const legacyPinHash = (pin) => crypto.createHash('sha256').update(pin).digest('hex')
 
+  db.prepare(`
+    UPDATE users
+    SET is_active = 0,
+        username = 'disabled-default-admin-' || substr(id, 1, 8),
+        pin_hash = 'retired$' || lower(hex(randomblob(32))),
+        updated_at = datetime('now')
+    WHERE is_active = 1 AND (
+      username = 'admin' AND role = 'admin' AND pin_hash = ?
+    )
+  `).run(legacyPinHash('9999'))
+  db.prepare(`
+    UPDATE users
+    SET is_active = 0,
+        username = 'disabled-default-shopkeeper-' || substr(id, 1, 8),
+        pin_hash = 'retired$' || lower(hex(randomblob(32))),
+        updated_at = datetime('now')
+    WHERE is_active = 1 AND username = 'shopkeeper' AND role = 'shopkeeper' AND pin_hash = ?
+  `).run(legacyPinHash('1234'))
+  require('../auth/adminSetup').markExistingAdminRegistrationComplete(db)
   const adminExists = db.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get()
-  if (!adminExists) {
-    const adminId = uuidv4()
-    const shopkeeperId = uuidv4()
-
-    db.prepare(`
-      INSERT INTO users (id, name, username, pin_hash, role)
-      VALUES (?, 'Administrator', 'admin', ?, 'admin')
-    `).run(adminId, hashPin('9999'))
-
-    db.prepare(`
-      INSERT INTO users (id, name, username, pin_hash, role)
-      VALUES (?, 'Shopkeeper', 'shopkeeper', ?, 'shopkeeper')
-    `).run(shopkeeperId, hashPin('1234'))
-
-    console.log('✅ Default users seeded')
-
+  const seedDataExists = db.prepare("SELECT key FROM app_settings WHERE key = 'initial_sample_data_seeded'").get()
+  if (!adminExists && !seedDataExists) {
     const rootCategories = [
       { name: 'School Uniforms', icon: '👔', sort_order: 0 },
       { name: 'Games Attires', icon: '🏃', sort_order: 1 },
@@ -549,7 +605,7 @@ module.exports = function migrate(db) {
         sale.method,
         sale.total,
         0,
-        shopkeeperId,
+        null,
         createdAt
       )
 
@@ -571,6 +627,11 @@ module.exports = function migrate(db) {
       })
     })
     console.log('✅ Sample sales seeded')
+    db.prepare(`
+      INSERT INTO app_settings (key, value, updated_at)
+      VALUES ('initial_sample_data_seeded', '1', datetime('now'))
+      ON CONFLICT(key) DO NOTHING
+    `).run()
   }
 
   console.log('✅ Migrations complete')

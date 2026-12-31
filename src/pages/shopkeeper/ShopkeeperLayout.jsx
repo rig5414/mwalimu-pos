@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import LogoutConfirmationModal from '../../components/LogoutConfirmationModal'
 import { useAuthStore } from '../../store/authStore'
 import { useCartStore } from '../../store/cartStore'
 import { useClock } from '../../hooks/useClock'
@@ -6,13 +8,23 @@ import { posTheme } from '../../styles/posTheme'
 
 export default function ShopkeeperLayout() {
   const { user, logout } = useAuthStore()
+  const [confirmingLogout, setConfirmingLogout] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
+  const [loggingOut, setLoggingOut] = useState(false)
   const itemCount = useCartStore((s) => s.items.reduce((a, i) => a + i.qty, 0))
   const time = useClock()
   const navigate = useNavigate()
 
-  const handleLogout = () => {
-    logout()
-    navigate('/login')
+  const handleLogout = async () => {
+    setLoggingOut(true)
+    setLogoutError('')
+    try {
+      await logout()
+      navigate('/login')
+    } catch (error) {
+      setLogoutError(error.message || 'Could not end the secure session')
+      setLoggingOut(false)
+    }
   }
 
   const navClass = ({ isActive }) =>
@@ -83,7 +95,7 @@ export default function ShopkeeperLayout() {
 
         <button
           type="button"
-          onClick={handleLogout}
+          onClick={() => { setLogoutError(''); setConfirmingLogout(true) }}
           className="text-sm font-medium cursor-pointer px-3 py-1.5 rounded-lg transition-colors"
           style={{
             color: posTheme.textSecondary,
@@ -98,6 +110,14 @@ export default function ShopkeeperLayout() {
       <main className="flex-1 overflow-hidden">
         <Outlet />
       </main>
+      {confirmingLogout && (
+        <LogoutConfirmationModal
+          onCancel={() => { setLogoutError(''); setConfirmingLogout(false) }}
+          onConfirm={handleLogout}
+          error={logoutError}
+          loading={loggingOut}
+        />
+      )}
     </div>
   )
 }

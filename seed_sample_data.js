@@ -14,7 +14,7 @@
 
 const Database = require('better-sqlite3')
 const path = require('path')
-const { v4: uuidv4 } = require('uuid')
+const { randomUUID: uuidv4 } = require('crypto')
 
 const args = process.argv.slice(2)
 const ALLOW_RESET =

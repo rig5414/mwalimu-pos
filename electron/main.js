@@ -1,9 +1,17 @@
 const { app, BrowserWindow, ipcMain, dialog } = require('electron')
 const log = require('electron-log')
 const path = require('path')
+const { fileURLToPath } = require('url')
 
 log.transports.file.level = 'info'
 log.info('Mwalimu POS starting…', { packaged: app.isPackaged, version: app.getVersion() })
+
+if (!app.isPackaged) {
+  const envResult = require('dotenv').config({ path: path.join(__dirname, '../.env') })
+  if (envResult.error && envResult.error.code !== 'ENOENT') {
+    log.warn('Could not load local environment configuration:', envResult.error.message)
+  }
+}
 
 let autoUpdater = null
 try {
@@ -17,6 +25,7 @@ const isDev = !app.isPackaged
 
 // ─── Database ───────────────────────────────────────────────────────────────
 let db
+let mpesaGateway = null
 
 function initDB() {
   const Database = require('better-sqlite3')
@@ -53,6 +62,21 @@ function createWindow() {
       sandbox: false,
     },
     autoHideMenuBar: !isDev,
+  })
+
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    let trusted = false
+    try {
+      if (isDev) {
+        trusted = new URL(url).origin === 'http://localhost:5173'
+      } else {
+        trusted = path.resolve(fileURLToPath(url)) === path.resolve(app.getAppPath(), 'dist', 'index.html')
+      }
+    } catch {
+      trusted = false
+    }
+    if (!trusted) event.preventDefault()
   })
 
   mainWindow.once('ready-to-show', () => {
@@ -198,6 +222,14 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
+app.on('before-quit', () => {
+  if (mpesaGateway) {
+    mpesaGateway.stopCallbackListener().catch((err) => {
+      log.warn('Could not stop M-Pesa callback listener cleanly:', err.message)
+    })
+  }
+})
+
 process.on('uncaughtException', (err) => {
   showStartupError('Mwalimu POS — unexpected error', err)
 })
@@ -205,5 +237,5 @@ process.on('uncaughtException', (err) => {
 // ─── IPC Handlers ────────────────────────────────────────────────────────────
 function registerIPCHandlers() {
   const handlers = require('./ipc/handlers')
-  handlers.register(ipcMain, db)
+  mpesaGateway = handlers.register(ipcMain, db, log, () => mainWindow)
 }

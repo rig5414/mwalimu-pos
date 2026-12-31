@@ -17,8 +17,12 @@ contextBridge.exposeInMainWorld('api', {
 
   // ── Auth ──────────────────────────────────────────────────────────────────
   auth: {
-    login:  (creds)   => invoke('auth:login', creds),
-    logout: ()        => invoke('auth:logout'),
+    getSetupStatus: ()        => invoke('auth:getSetupStatus'),
+    bootstrap: (data)          => invoke('auth:bootstrap', data),
+    recoverAdmin: (data)       => invoke('auth:recoverAdmin', data),
+    rotateRecoveryCode: ()     => invoke('auth:rotateRecoveryCode'),
+    login:  (creds)            => invoke('auth:login', creds),
+    logout: ()                 => invoke('auth:logout'),
   },
 
   // ── Products / Categories ─────────────────────────────────────────────────
@@ -64,6 +68,14 @@ contextBridge.exposeInMainWorld('api', {
     void:       (id)      => invoke('sales:void', id),          // admin only
   },
 
+  // ── M-Pesa STK and transaction audit ──────────────────────────────────────
+  mpesa: {
+    getConfig:      ()        => invoke('mpesa:config'),
+    initiate:       (data)    => invoke('mpesa:initiate', data),
+    getTransaction: (id)      => invoke('mpesa:getTransaction', id),
+    getAudit:       ()        => invoke('mpesa:getAudit'),
+  },
+
   // ── Clients ───────────────────────────────────────────────────────────────
   clients: {
     getAll:   (search) => invoke('clients:getAll', search),
@@ -84,8 +96,11 @@ contextBridge.exposeInMainWorld('api', {
 
   // ── Printing ──────────────────────────────────────────────────────────────
   print: {
-    receipt:  (data) => invoke('print:receipt', data),
-    testPage: ()     => invoke('print:test'),
+    receipt:        (data) => invoke('print:receipt', data),
+    getConfig:      ()     => invoke('print:config:get'),
+    saveConfig:     (data) => invoke('print:config:save', data),
+    testConnection: (data) => invoke('print:connection:test', data),
+    testPage:       (data) => invoke('print:test', data),
   },
 
   // ── Sync (cloud backup) ───────────────────────────────────────────────────

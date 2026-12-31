@@ -4,7 +4,18 @@
  */
 
 const crypto = require('crypto')
-const { v4: uuidv4 } = require('uuid')
+const { createMpesaGateway } = require('./mpesaGateway')
+const { hashPin, isValidPin } = require('../auth/pin')
+const { authenticateCredentials } = require('../auth/login')
+const {
+  getAdminSetupStatus,
+  recoverAdmin,
+  registerFirstAdmin,
+  rotateRecoveryCode,
+} = require('../auth/adminSetup')
+const { getRequiredRole } = require('../auth/ipcPolicy')
+const { createSessionManager } = require('../auth/session')
+const uuidv4 = () => crypto.randomUUID()
 const {
   inferCategoryType,
   serializeVariantAttributes,
@@ -21,8 +32,6 @@ const {
   getProductAssignableLeaves,
   assertProductCategoryLeaf,
 } = require('../db/categoryHelpers')
-
-const hashPin = (pin) => crypto.createHash('sha256').update(pin).digest('hex')
 
 function toNodeBuffer(data) {
   if (data == null) return null
@@ -46,7 +55,39 @@ function bufferToIconDataUrl(buffer) {
   return `data:${mime};base64,${buf.toString('base64')}`
 }
 
-module.exports.register = function (ipcMain, db) {
+module.exports.register = function (ipcMain, db, logger = console, mainWindow) {
+  const sessions = createSessionManager(mainWindow)
+  const authorize = (event, role) => {
+    const user = sessions.get(event, role)
+    const currentUser = db.prepare('SELECT role, is_active FROM users WHERE id = ?').get(user.id)
+    if (!currentUser || !currentUser.is_active || currentUser.role !== user.role) {
+      sessions.clear(event)
+      throw new Error('Your account is no longer active. Please sign in again.')
+    }
+    return user
+  }
+  const loginAttempts = new Map()
+  const buildAdminUser = ({ name, username, pin } = {}) => {
+    const cleanName = String(name || '').trim()
+    const cleanUsername = String(username || '').trim().toLowerCase()
+    if (!cleanName || cleanName.length > 100) throw new Error('Enter a valid administrator name')
+    if (!/^[a-z0-9._-]{3,32}$/.test(cleanUsername)) {
+      throw new Error('Username must be 3 to 32 characters using letters, numbers, dots, underscores, or hyphens')
+    }
+    if (!isValidPin(pin)) throw new Error('PIN must contain 6 to 12 digits')
+    return {
+      id: uuidv4(),
+      name: cleanName,
+      username: cleanUsername,
+      pin_hash: hashPin(pin),
+    }
+  }
+  const mpesaGateway = createMpesaGateway({
+    db,
+    ipcMain,
+    logger,
+    authorize,
+  })
 
   const enrichStockRow = (row) => {
     const category_path = getCategoryPathNames(db, row.category_id)
@@ -96,10 +137,12 @@ module.exports.register = function (ipcMain, db) {
   }
 
   // ── Helper ─────────────────────────────────────────────────────────────────
-  const handle = (channel, fn) => {
-    ipcMain.handle(channel, async (_event, payload) => {
+  const handle = (channel, fn, { public: isPublic = false, role = getRequiredRole(channel) } = {}) => {
+    ipcMain.handle(channel, async (event, payload) => {
       try {
-        const data = await Promise.resolve(fn(payload))
+        sessions.assertTrustedSender(event)
+        const user = isPublic ? null : authorize(event, role || undefined)
+        const data = await Promise.resolve(fn(payload, user, event))
         return { ok: true, data }
       } catch (err) {
         console.error(`IPC error [${channel}]:`, err.message)
@@ -186,16 +229,62 @@ module.exports.register = function (ipcMain, db) {
   })
 
   // ── Auth ───────────────────────────────────────────────────────────────────
-  handle('auth:login', ({ username, pin, role }) => {
-    const user = db.prepare(
-      'SELECT * FROM users WHERE username = ? AND is_active = 1'
-    ).get(username)
-    if (!user) throw new Error('User not found')
-    if (user.pin_hash !== hashPin(pin)) throw new Error('Incorrect PIN')
-    if (user.role !== role) throw new Error(`Not a ${role} account`)
-    const { pin_hash, ...safeUser } = user
+  handle('auth:getSetupStatus', () => getAdminSetupStatus(db), { public: true })
+
+  handle('auth:bootstrap', ({ name, username, pin } = {}, _user, event) => {
+    const result = registerFirstAdmin(db, buildAdminUser({ name, username, pin }))
+    sessions.establish(event, result.user)
+    return result
+  }, { public: true })
+
+  handle('auth:recoverAdmin', ({ name, username, pin, recoveryCode } = {}, _user, event) => {
+    const result = recoverAdmin(
+      db,
+      buildAdminUser({ name, username, pin }),
+      String(recoveryCode || '')
+    )
+    sessions.establish(event, result.user)
+    return result
+  }, { public: true })
+
+  handle('auth:rotateRecoveryCode', () => ({
+    recoveryCode: rotateRecoveryCode(db),
+  }), { role: 'admin' })
+
+  handle('auth:login', ({ username, pin, role } = {}, _user, event) => {
+    const attempts = loginAttempts.get(event.sender.id)
+    if (attempts?.lockedUntil > Date.now()) {
+      sessions.clear(event)
+      throw new Error('Too many failed sign-in attempts. Please wait one minute and try again.')
+    }
+    let authenticated
+    try {
+      authenticated = authenticateCredentials(db, {
+        username,
+        pin: String(pin ?? ''),
+        role,
+      })
+    } catch (err) {
+      sessions.clear(event)
+      const current = loginAttempts.get(event.sender.id)
+      const failures = (current?.failures || 0) + 1
+      loginAttempts.set(event.sender.id, {
+        failures: failures >= 5 ? 0 : failures,
+        lockedUntil: failures >= 5 ? Date.now() + 60_000 : 0,
+      })
+      throw err
+    }
+    loginAttempts.delete(event.sender.id)
+    if (authenticated.needsUpgrade) {
+      db.prepare("UPDATE users SET pin_hash = ?, updated_at = datetime('now') WHERE id = ?")
+        .run(hashPin(String(pin), { allowLegacyLength: true }), authenticated.user.id)
+    }
+    sessions.establish(event, authenticated.user)
+    const { pin_hash, ...safeUser } = authenticated.user
     return safeUser
-  })
+  }, { public: true })
+
+  handle('auth:logout', (_payload, _user, event) => sessions.clear(event), { public: true })
 
   // ── Categories ─────────────────────────────────────────────────────────────
   handle('categories:getAll', () => {
@@ -808,17 +897,19 @@ module.exports.register = function (ipcMain, db) {
     `).all()
   })
 
-  handle('stock:add', ({ variant_id, quantity, note, user_id }) => {
+  handle('stock:add', ({ variant_id, quantity, note } = {}, user) => {
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Quantity must be a positive whole number')
     db.prepare(
       'UPDATE product_variants SET stock_qty = stock_qty + ? WHERE id = ?'
     ).run(quantity, variant_id)
     db.prepare(
       'INSERT INTO stock_movements (id, variant_id, type, quantity, note, user_id) VALUES (?,?,?,?,?,?)'
-    ).run(uuidv4(), variant_id, 'in', quantity, note || null, user_id || null)
+    ).run(uuidv4(), variant_id, 'in', quantity, note || null, user.id)
     return { ok: true }
   })
 
-  handle('stock:remove', ({ variant_id, quantity, note, user_id }) => {
+  handle('stock:remove', ({ variant_id, quantity, note } = {}, user) => {
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Quantity must be a positive whole number')
     const variant = db.prepare('SELECT stock_qty FROM product_variants WHERE id = ?').get(variant_id)
     if (!variant) throw new Error('Variant not found')
     if (variant.stock_qty < quantity) throw new Error('Insufficient stock')
@@ -827,11 +918,12 @@ module.exports.register = function (ipcMain, db) {
     ).run(quantity, variant_id)
     db.prepare(
       'INSERT INTO stock_movements (id, variant_id, type, quantity, note, user_id) VALUES (?,?,?,?,?,?)'
-    ).run(uuidv4(), variant_id, 'out', quantity, note || null, user_id || null)
+    ).run(uuidv4(), variant_id, 'out', quantity, note || null, user.id)
     return { ok: true }
   })
 
-  handle('stock:adjust', ({ variant_id, quantity, note, user_id }) => {
+  handle('stock:adjust', ({ variant_id, quantity, note } = {}, user) => {
+    if (!Number.isSafeInteger(quantity)) throw new Error('Quantity must be a whole number')
     if (quantity === 0) throw new Error('Quantity must be non-zero');
     const isAdd = quantity > 0;
     const type = isAdd ? 'in' : 'out';
@@ -845,12 +937,12 @@ module.exports.register = function (ipcMain, db) {
     db.prepare(`
     INSERT INTO stock_movements (id, variant_id, type, quantity, note, user_id)
     VALUES (?, ?, ?, ?, ?, ?)
-  `).run(uuidv4(), variant_id, type, absQty, note || null, user_id || null);
+  `).run(uuidv4(), variant_id, type, absQty, note || null, user.id);
     return { ok: true };
   });
 
   // ── Sales ──────────────────────────────────────────────────────────────────
-  handle('sales:create', (payload = {}) => {
+  handle('sales:create', (payload = {}, user) => {
     const {
       client_id,
       client_name,
@@ -858,8 +950,8 @@ module.exports.register = function (ipcMain, db) {
       payment_method,
       amount_paid,
       mpesa_ref,
+      mpesa_transaction_id,
       card_ref,
-      served_by,
     } = payload
     if (!Array.isArray(items) || items.length === 0) throw new Error('Sale must contain at least one item')
     if (!['cash', 'mpesa', 'card'].includes(payment_method)) throw new Error('Invalid payment method')
@@ -931,6 +1023,27 @@ module.exports.register = function (ipcMain, db) {
       if (payment_method === 'cash' && (!Number.isFinite(cashReceived) || cashReceived < total)) {
         throw new Error('Cash received must cover the sale total')
       }
+      let verifiedMpesaPayment = null
+      if (payment_method === 'mpesa') {
+        if (!mpesa_transaction_id) throw new Error('Send and verify an M-Pesa STK prompt before completing this sale')
+        verifiedMpesaPayment = db.prepare(`
+          SELECT id, phone_number, amount, status, mpesa_receipt, provider_amount,
+                 provider_phone, sale_id
+          FROM mpesa_transactions WHERE id = ?
+        `).get(mpesa_transaction_id)
+        if (!verifiedMpesaPayment) throw new Error('Verified M-Pesa transaction was not found')
+        if (verifiedMpesaPayment.status !== 'succeeded' || verifiedMpesaPayment.sale_id) {
+          throw new Error('This M-Pesa payment is not available for sale confirmation')
+        }
+        if (
+          Number(verifiedMpesaPayment.amount) !== total ||
+          Number(verifiedMpesaPayment.provider_amount) !== total ||
+          verifiedMpesaPayment.provider_phone !== verifiedMpesaPayment.phone_number ||
+          !verifiedMpesaPayment.mpesa_receipt
+        ) {
+          throw new Error('Verified M-Pesa amount or payer details do not match this sale')
+        }
+      }
       const paid = payment_method === 'cash' ? cashReceived : total
       const change_given = payment_method === 'cash' ? cashReceived - total : 0
       const discount_total = preparedItems.reduce(
@@ -945,7 +1058,26 @@ module.exports.register = function (ipcMain, db) {
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       `).run(saleId, receiptNo, client_id || null, client_name || 'Walk-in',
              subtotal, tax, total, payment_method, paid, change_given,
-             mpesa_ref || null, card_ref || null, served_by || null, 'captured')
+             payment_method === 'mpesa' ? verifiedMpesaPayment.mpesa_receipt : mpesa_ref || null,
+             card_ref || null, user.id, 'captured')
+
+      if (verifiedMpesaPayment) {
+        db.prepare(`
+          UPDATE mpesa_transactions
+          SET status = 'confirmed', sale_id = ?, updated_at = datetime('now')
+          WHERE id = ? AND status = 'succeeded' AND sale_id IS NULL
+        `).run(saleId, verifiedMpesaPayment.id)
+        db.prepare(`
+          INSERT INTO mpesa_transaction_events (
+            id, transaction_id, event_type, status, description, metadata_json
+          ) VALUES (?, ?, 'sale_confirmed', 'confirmed', ?, ?)
+        `).run(
+          uuidv4(),
+          verifiedMpesaPayment.id,
+          `Shopkeeper confirmed payment for sale ${receiptNo}`,
+          JSON.stringify({ sale_id: saleId, receipt_no: receiptNo, sale_total: total })
+        )
+      }
 
       const insertItem = db.prepare(`
         INSERT INTO sale_items (
@@ -977,7 +1109,7 @@ module.exports.register = function (ipcMain, db) {
           savedItem.cost_unit_price_at_sale
         )
         deductStock.run(savedItem.quantity, savedItem.variant_id)
-        logMovement.run(uuidv4(), savedItem.variant_id, 'sale', savedItem.quantity, `Sale ${receiptNo}`, served_by || null)
+        logMovement.run(uuidv4(), savedItem.variant_id, 'sale', savedItem.quantity, `Sale ${receiptNo}`, user.id)
       }
       return {
         receipt_no: receiptNo,
@@ -987,6 +1119,7 @@ module.exports.register = function (ipcMain, db) {
         amount_paid: paid,
         change_given,
         discount_total,
+        mpesa_transaction_id: verifiedMpesaPayment?.id || null,
         items: preparedItems.map(({ cost_unit_price_at_sale, ...item }) => item),
       }
     })
@@ -1037,6 +1170,24 @@ module.exports.register = function (ipcMain, db) {
     const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(id)
     if (!sale) throw new Error('Sale not found')
     sale.items = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(id)
+    sale.mpesa_transaction = db.prepare(`
+      SELECT id, merchant_request_id, checkout_request_id, phone_number, amount, status,
+             result_code, result_description, mpesa_receipt, transaction_date,
+             provider_phone, provider_amount
+      FROM mpesa_transactions WHERE sale_id = ?
+    `).get(id) || null
+    sale.mpesa_events = sale.mpesa_transaction
+      ? db.prepare(`
+          SELECT event_type, status, description, metadata_json, created_at
+          FROM mpesa_transaction_events
+          WHERE transaction_id = ?
+          ORDER BY created_at, rowid
+        `).all(sale.mpesa_transaction.id).map((event) => ({
+          ...event,
+          metadata: event.metadata_json ? JSON.parse(event.metadata_json) : null,
+          metadata_json: undefined,
+        }))
+      : []
     return sale
   })
 
@@ -1058,9 +1209,8 @@ module.exports.register = function (ipcMain, db) {
     `).all(f, t)
   })
 
-  handle('sales:void', (arg) => {
+  handle('sales:void', (arg, user) => {
     const id = typeof arg === 'string' ? arg : arg?.id
-    const userId = typeof arg === 'object' ? arg?.user_id : null
     if (!id) throw new Error('Sale id required')
     const sale = db.prepare('SELECT id, receipt_no, status FROM sales WHERE id = ?').get(id)
     if (!sale) throw new Error('Sale not found')
@@ -1069,9 +1219,24 @@ module.exports.register = function (ipcMain, db) {
     const items = db.prepare(
       'SELECT variant_id, quantity FROM sale_items WHERE sale_id = ?'
     ).all(id)
+    const mpesaTransaction = db.prepare(
+      'SELECT id FROM mpesa_transactions WHERE sale_id = ?'
+    ).get(id)
 
     const runVoid = db.transaction(() => {
       db.prepare("UPDATE sales SET status = 'voided' WHERE id = ?").run(id)
+      if (mpesaTransaction) {
+        db.prepare(`
+          INSERT INTO mpesa_transaction_events (
+            id, transaction_id, event_type, status, description, metadata_json
+          ) VALUES (?, ?, 'sale_voided', 'voided', ?, ?)
+        `).run(
+          uuidv4(),
+          mpesaTransaction.id,
+          `Admin voided sale ${sale.receipt_no}; M-Pesa refund is not initiated by the POS`,
+          JSON.stringify({ sale_id: id, receipt_no: sale.receipt_no })
+        )
+      }
       const restore = db.prepare(
         'UPDATE product_variants SET stock_qty = stock_qty + ? WHERE id = ?'
       )
@@ -1087,7 +1252,7 @@ module.exports.register = function (ipcMain, db) {
           'in',
           item.quantity,
           `Void ${sale.receipt_no}`,
-          userId || null
+          user.id
         )
       }
     })
@@ -1136,7 +1301,9 @@ module.exports.register = function (ipcMain, db) {
     ).all()
   })
 
-  handle('users:create', ({ name, username, pin, role }) => {
+  handle('users:create', ({ name, username, pin, role } = {}) => {
+    if (!isValidPin(pin)) throw new Error('PIN must contain 6 to 12 digits')
+    if (!['admin', 'shopkeeper'].includes(role)) throw new Error('Invalid user role')
     const id = uuidv4()
     db.prepare(
       'INSERT INTO users (id, name, username, pin_hash, role) VALUES (?,?,?,?,?)'
@@ -1144,7 +1311,7 @@ module.exports.register = function (ipcMain, db) {
     return { id }
   })
 
-  handle('users:update', ({ id, name, username, role, pin, is_active, actingUserId }) => {
+  handle('users:update', ({ id, name, username, role, pin, is_active } = {}, user) => {
     const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(id)
     if (!existing) throw new Error('User not found')
 
@@ -1153,11 +1320,12 @@ module.exports.register = function (ipcMain, db) {
     const finalRole = role ?? existing.role
     const finalActive = is_active !== undefined ? is_active : existing.is_active
 
-    if (actingUserId && id === actingUserId && finalActive === 0) {
+    if (user.id === id && finalActive === 0) {
       throw new Error('You cannot deactivate your own account')
     }
 
     if (pin) {
+      if (!isValidPin(pin)) throw new Error('PIN must contain 6 to 12 digits')
       db.prepare(
         "UPDATE users SET name=?, username=?, role=?, pin_hash=?, is_active=?, updated_at=datetime('now') WHERE id=?"
       ).run(finalName, finalUsername, finalRole, hashPin(pin), finalActive, id)
@@ -1171,18 +1339,18 @@ module.exports.register = function (ipcMain, db) {
 
   const parseUserAction = (arg) => {
     if (typeof arg === 'string') return { id: arg }
-    if (arg && typeof arg === 'object') return { id: arg.id, actingUserId: arg.actingUserId }
+    if (arg && typeof arg === 'object') return { id: arg.id }
     return { id: null }
   }
 
-  handle('users:delete', (arg) => {
-    const { id, actingUserId } = parseUserAction(arg)
+  handle('users:delete', (arg, user) => {
+    const { id } = parseUserAction(arg)
     if (!id) throw new Error('User id required')
-    if (actingUserId && id === actingUserId) {
+    if (id === user.id) {
       throw new Error('You cannot delete your own account')
     }
-    const user = db.prepare('SELECT id FROM users WHERE id = ?').get(id)
-    if (!user) throw new Error('User not found')
+    const targetUser = db.prepare('SELECT id FROM users WHERE id = ?').get(id)
+    if (!targetUser) throw new Error('User not found')
     db.prepare(
       "UPDATE users SET is_active = 0, deleted_at = datetime('now'), updated_at = datetime('now') WHERE id = ?"
     ).run(id)
@@ -1327,7 +1495,6 @@ module.exports.register = function (ipcMain, db) {
       WHERE ${saleDay} BETWEEN date(?) AND date(?) AND s.status = 'completed'${pricingFilter}
       GROUP BY si.product_name
       ORDER BY revenue DESC
-      LIMIT 12
     `).all(f, t)
 
     const restock = db.prepare(`
@@ -1447,11 +1614,49 @@ module.exports.register = function (ipcMain, db) {
   })
 
   // ── Print ──────────────────────────────────────────────────────────────────
-  const { printThermalReceipt } = require('./printReceipt')
+  const {
+    DEFAULT_PRINTER_CONFIG,
+    checkThermalPrinter,
+    normalizePrinterConfig,
+    printThermalReceipt,
+  } = require('./printReceipt')
+  const getPrinterConfig = () => {
+    const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get('thermal_printer')
+    return row ? normalizePrinterConfig(JSON.parse(row.value)) : { ...DEFAULT_PRINTER_CONFIG }
+  }
+
+  handle('print:config:get', () => getPrinterConfig())
+  handle('print:config:save', (value) => {
+    const config = normalizePrinterConfig(value)
+    db.prepare(`
+      INSERT INTO app_settings (key, value, updated_at)
+      VALUES ('thermal_printer', ?, datetime('now'))
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(JSON.stringify(config))
+    return config
+  })
+  handle('print:connection:test', async (value) => {
+    const config = normalizePrinterConfig(value == null ? getPrinterConfig() : value)
+    return { ...await checkThermalPrinter(config), host: config.host, port: config.port }
+  })
   handle('print:receipt', async (receiptData) => {
-    const result = await printThermalReceipt(receiptData)
+    const result = await printThermalReceipt(receiptData, getPrinterConfig())
     console.log('🖨️ Print:', receiptData?.receipt_no, result)
     return result
+  })
+  handle('print:test', async ({ config: requestedConfig, businessProfile } = {}) => {
+    const config = requestedConfig == null ? getPrinterConfig() : normalizePrinterConfig(requestedConfig)
+    return printThermalReceipt({
+      receipt_no: 'PRINTER-TEST',
+      created_at: new Date().toISOString(),
+      customerName: 'Printer setup test',
+      method: 'cash',
+      subtotal: 100,
+      tax: 0,
+      total: 100,
+      items: [{ product_name: 'Test print', quantity: 1, unit_price: 100, total_price: 100 }],
+      businessProfile,
+    }, config)
   })
 
   // ── Sync ───────────────────────────────────────────────────────────────────
@@ -1471,6 +1676,8 @@ module.exports.register = function (ipcMain, db) {
     ).get()
     return { pending_count: pending.count, last_sync: last?.synced_at || null }
   })
+
+  return mpesaGateway
 }
 
 // ── Receipt number generator ──────────────────────────────────────────────────

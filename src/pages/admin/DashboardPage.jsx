@@ -14,6 +14,7 @@ import {
 } from 'recharts'
 import AdminPageHeader from '../../components/admin/AdminPageHeader'
 import AdminStatCard from '../../components/admin/AdminStatCard'
+import TopProductsModal from '../../components/admin/TopProductsModal'
 import { ADMIN_CHART, adminTooltipStyle } from '../../lib/adminCharts'
 import { formatShopDateTime, shopHourLabel, shiftShopDate, shopToday } from '../../lib/dateTime'
 import { posTheme } from '../../styles/posTheme'
@@ -152,6 +153,7 @@ export default function DashboardPage() {
   const [dashboard, setDashboard] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [showProductInsights, setShowProductInsights] = useState(false)
   const period = useMemo(() => getPeriodDates(periodId), [periodId])
 
   useEffect(() => {
@@ -266,7 +268,8 @@ export default function DashboardPage() {
     revenue: Number(row.revenue) || 0,
     fill: index % 2 === 0 ? ADMIN_CHART.gold : ADMIN_CHART.cyan,
   }))
-  const products = (report?.topProducts || []).slice(0, 6)
+  const allProducts = report?.topProducts || []
+  const products = allProducts.slice(0, 4)
   const paymentMethods = report?.byMethod || []
   const pricing = report?.pricing
   const periodLabel = period.days === 1
@@ -675,7 +678,14 @@ export default function DashboardPage() {
               <h2 className="font-head font-bold text-base text-white">Top Products</h2>
               <p className="text-xs mt-1" style={{ color: posTheme.textMuted }}>Ranked by sales revenue in this period</p>
             </div>
-            <Link to="/admin/sales" className="text-sm font-semibold" style={{ color: posTheme.gold }}>Sales history →</Link>
+            <button
+              type="button"
+              onClick={() => setShowProductInsights(true)}
+              className="text-sm font-semibold min-h-[44px] inline-flex items-center whitespace-nowrap"
+              style={{ color: posTheme.gold }}
+            >
+              See more →
+            </button>
           </div>
           {products.length === 0 ? (
             <p className="text-sm py-8 text-center" style={{ color: posTheme.textMuted }}>
@@ -757,7 +767,7 @@ export default function DashboardPage() {
                     {!salesAvailable ? 'Sales data is unavailable.' : 'No sales recorded in this period.'}
                   </td>
                 </tr>
-              ) : dashboard.sales.slice(0, 6).map((sale) => (
+              ) : dashboard.sales.slice(0, 4).map((sale) => (
                 <tr key={sale.id} className="transition-colors hover:bg-white/5" style={{ borderTop: `1px solid ${posTheme.panelBorder}` }}>
                   <td className="px-5 py-3.5 font-mono font-bold text-xs text-white">{sale.receipt_no}</td>
                   <td className="px-5 py-3.5" style={{ color: posTheme.textSecondary }}>{sale.client_name || 'Walk-in'}</td>
@@ -777,6 +787,13 @@ export default function DashboardPage() {
           </table>
         </div>
       </section>
+      {showProductInsights && (
+        <TopProductsModal
+          products={allProducts}
+          periodLabel={periodLabel}
+          onClose={() => setShowProductInsights(false)}
+        />
+      )}
     </div>
   )
 }

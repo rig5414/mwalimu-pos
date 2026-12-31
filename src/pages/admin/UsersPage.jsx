@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import AdminAccessModal from '../../components/auth/AdminAccessModal'
 import { useToast } from '../../hooks/useToast'
 import { useAuthStore } from '../../store/authStore'
 
@@ -13,6 +14,8 @@ export default function UsersPage() {
   const [createForm, setCreateForm] = useState(BLANK_CREATE)
   const [editForm, setEditForm]   = useState(BLANK_EDIT)
   const [saving, setSaving]       = useState(false)
+  const [recoveryConfigured, setRecoveryConfigured] = useState(false)
+  const [recoveryCode, setRecoveryCode] = useState('')
   const toast = useToast()
   const currentUser = useAuthStore((s) => s.user)
 
@@ -24,6 +27,10 @@ export default function UsersPage() {
       if (res.ok) setUsers(res.data)
       else toast.error('Failed to load users')
     })
+    window.api.auth.getSetupStatus().then(res => {
+      if (res.ok) setRecoveryConfigured(res.data.recoveryConfigured)
+      else toast.error('Failed to load administrator recovery status')
+    }).catch(() => toast.error('Failed to load administrator recovery status'))
   }, [])
 
   // ── Create ─────────────────────────────────────────────────────────────────
@@ -37,8 +44,8 @@ export default function UsersPage() {
       toast.error('PINs do not match')
       return
     }
-    if (pin.length < 4) {
-      toast.error('PIN must be at least 4 digits')
+    if (!/^\d{6,12}$/.test(pin)) {
+      toast.error('PIN must contain 6 to 12 digits')
       return
     }
     setSaving(true)
@@ -86,8 +93,8 @@ export default function UsersPage() {
       toast.error('PINs do not match')
       return
     }
-    if (pin && pin.length < 4) {
-      toast.error('PIN must be at least 4 digits')
+    if (pin && !/^\d{6,12}$/.test(pin)) {
+      toast.error('PIN must contain 6 to 12 digits')
       return
     }
     setSaving(true)
@@ -131,7 +138,6 @@ export default function UsersPage() {
           username: user.username,
           role: user.role,
           is_active: newActive,
-          actingUserId: currentUser?.id,
         })
         if (!res.ok) throw new Error(res.error)
       }
@@ -149,7 +155,7 @@ export default function UsersPage() {
     }
     try {
       if (window.api?.users?.delete) {
-        const res = await window.api.users.delete({ id: user.id, actingUserId: currentUser?.id })
+        const res = await window.api.users.delete({ id: user.id })
         if (!res.ok) throw new Error(res.error)
       }
       setUsers((prev) =>
@@ -193,6 +199,29 @@ export default function UsersPage() {
     }
   }
 
+  const createRecoveryCode = async () => {
+    try {
+      const rotate = window.api?.auth?.rotateRecoveryCode
+      if (typeof rotate !== 'function') {
+        throw new Error('Recovery support is not loaded. Fully close and restart Mwalimu POS; restarting Vite alone does not reload Electron.')
+      }
+      const res = await rotate()
+      if (!res.ok) throw new Error(res.error)
+      setRecoveryCode(res.data.recoveryCode)
+      setRecoveryConfigured(true)
+    } catch (err) {
+      toast.error(err.message || 'Could not create an administrator recovery code')
+    }
+  }
+
+  const requestRecoveryCode = () => {
+    if (recoveryConfigured) {
+      setConfirmAction({ type: 'rotateRecovery' })
+      return
+    }
+    createRecoveryCode()
+  }
+
   const visibleUsers = users.filter((u) => !u.deleted_at)
   const deletedUsers = users.filter((u) => !!u.deleted_at)
 
@@ -201,6 +230,21 @@ export default function UsersPage() {
       <div className="flex items-center justify-between mb-5">
         <h1 className="font-head font-bold text-xl text-gray-800">User Management</h1>
         <button onClick={() => setShowAdd(true)} className="btn-primary px-5 py-2.5 text-sm">+ Add User</button>
+      </div>
+
+      <div className="pos-glass-card mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl p-4">
+        <div>
+          <h2 className="font-head font-bold text-sm text-white">Administrator recovery</h2>
+          <p className="mt-1 max-w-2xl text-xs text-white/60">
+            Keep a device-specific recovery code somewhere secure. It can restore admin access only when no active administrator exists.
+          </p>
+        </div>
+        <button
+          onClick={requestRecoveryCode}
+          className="btn-primary px-4 py-2 text-xs"
+        >
+          {recoveryConfigured ? 'Replace recovery code' : 'Generate recovery code'}
+        </button>
       </div>
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
@@ -368,12 +412,12 @@ export default function UsersPage() {
               </div>
               <div>
                 <label className="pos-glass-label">PIN *</label>
-                <input className="pos-glass-input" type="password" placeholder="4-digit PIN" value={createForm.pin}
+                <input className="pos-glass-input" type="password" inputMode="numeric" maxLength={12} placeholder="6–12 digit PIN" value={createForm.pin}
                   onChange={e => setCreateForm(f => ({ ...f, pin: e.target.value }))} />
               </div>
               <div>
                 <label className="pos-glass-label">Confirm PIN *</label>
-                <input className="pos-glass-input" type="password" placeholder="Repeat PIN" value={createForm.confirmPin}
+                <input className="pos-glass-input" type="password" inputMode="numeric" maxLength={12} placeholder="Repeat PIN" value={createForm.confirmPin}
                   onChange={e => setCreateForm(f => ({ ...f, confirmPin: e.target.value }))} />
               </div>
               <div>
@@ -434,12 +478,12 @@ export default function UsersPage() {
                 </p>
                 <div>
                   <label className="pos-glass-label">New PIN</label>
-                  <input className="pos-glass-input" type="password" placeholder="New 4-digit PIN" value={editForm.pin}
+                  <input className="pos-glass-input" type="password" inputMode="numeric" maxLength={12} placeholder="New 6–12 digit PIN" value={editForm.pin}
                     onChange={e => setEditForm(f => ({ ...f, pin: e.target.value }))} />
                 </div>
                 <div className="mt-3">
                   <label className="pos-glass-label">Confirm New PIN</label>
-                  <input className="pos-glass-input" type="password" placeholder="Repeat new PIN" value={editForm.confirmPin}
+                  <input className="pos-glass-input" type="password" inputMode="numeric" maxLength={12} placeholder="Repeat new PIN" value={editForm.confirmPin}
                     onChange={e => setEditForm(f => ({ ...f, confirmPin: e.target.value }))} />
                 </div>
               </div>
@@ -470,6 +514,7 @@ export default function UsersPage() {
               {confirmAction.type === 'delete' && 'Delete user?'}
               {confirmAction.type === 'restore' && 'Restore user?'}
               {confirmAction.type === 'remove' && 'Remove from UI?'}
+              {confirmAction.type === 'rotateRecovery' && 'Replace recovery code?'}
             </h3>
             <p className="text-sm text-white/65 mb-6">
               {confirmAction.type === 'delete' &&
@@ -478,6 +523,8 @@ export default function UsersPage() {
                 `This will restore ${confirmAction.user.name} back to active users.`}
               {confirmAction.type === 'remove' &&
                 `This removes ${confirmAction.user.name} entirely from the system. Are you sure you want to continue?`}
+              {confirmAction.type === 'rotateRecovery' &&
+                'The current recovery code will stop working immediately. Save the new code when it is shown.'}
             </p>
             <div className="flex gap-3">
               <button className="flex-1 py-3 rounded-xl pos-btn-ghost" onClick={() => setConfirmAction(null)}>
@@ -495,15 +542,24 @@ export default function UsersPage() {
                   if (type === 'delete') await softDeleteUser(user)
                   if (type === 'restore') await restoreUser(user)
                   if (type === 'remove') await removeFromUi(user)
+                  if (type === 'rotateRecovery') await createRecoveryCode()
                 }}
               >
                 {confirmAction.type === 'delete' && 'Delete'}
                 {confirmAction.type === 'restore' && 'Restore'}
                 {confirmAction.type === 'remove' && 'Remove'}
+                {confirmAction.type === 'rotateRecovery' && 'Replace code'}
               </button>
             </div>
           </div>
         </div>
+      )}
+      {recoveryCode && (
+        <AdminAccessModal
+          mode="code"
+          recoveryCode={recoveryCode}
+          onContinue={() => setRecoveryCode('')}
+        />
       )}
     </div>
   )

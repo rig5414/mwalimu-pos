@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import LogoutConfirmationModal from '../../components/LogoutConfirmationModal'
 import { useAuthStore } from '../../store/authStore'
 import { useClock } from '../../hooks/useClock'
 import { posTheme } from '../../styles/posTheme'
@@ -15,12 +17,22 @@ const NAV = [
 
 export default function AdminLayout() {
   const { user, logout } = useAuthStore()
+  const [confirmingLogout, setConfirmingLogout] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
+  const [loggingOut, setLoggingOut] = useState(false)
   const time = useClock()
   const navigate = useNavigate()
 
-  const handleLogout = () => {
-    logout()
-    navigate('/login')
+  const handleLogout = async () => {
+    setLoggingOut(true)
+    setLogoutError('')
+    try {
+      await logout()
+      navigate('/login')
+    } catch (error) {
+      setLogoutError(error.message || 'Could not end the secure session')
+      setLoggingOut(false)
+    }
   }
 
   return (
@@ -69,7 +81,7 @@ export default function AdminLayout() {
           </div>
           <button
             type="button"
-            onClick={handleLogout}
+            onClick={() => { setLogoutError(''); setConfirmingLogout(true) }}
             className="w-full py-2 rounded-lg text-sm font-medium pos-btn-ghost"
           >
             ← Logout
@@ -95,6 +107,14 @@ export default function AdminLayout() {
           <Outlet />
         </main>
       </div>
+      {confirmingLogout && (
+        <LogoutConfirmationModal
+          onCancel={() => { setLogoutError(''); setConfirmingLogout(false) }}
+          onConfirm={handleLogout}
+          error={logoutError}
+          loading={loggingOut}
+        />
+      )}
     </div>
   )
 }

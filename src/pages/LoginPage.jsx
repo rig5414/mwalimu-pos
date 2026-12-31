@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import AdminAccessModal from '../components/auth/AdminAccessModal'
 import { useAuthStore } from '../store/authStore'
 
 /** Works in Vite dev (/) and Electron production (./) */
@@ -14,13 +15,36 @@ export default function LoginPage() {
   const [role, setRole]         = useState('shopkeeper')
   const [username, setUsername] = useState('')
   const [pin, setPin]           = useState('')
+  const [setupRequired, setSetupRequired] = useState(false)
+  const [recoveryAvailable, setRecoveryAvailable] = useState(false)
+  const [setupChecked, setSetupChecked] = useState(false)
+  const [setupRecoveryCode, setSetupRecoveryCode] = useState('')
+  const [setupError, setSetupError] = useState('')
+  const [setupLoading, setSetupLoading] = useState(false)
+  const [recoveryModalOpen, setRecoveryModalOpen] = useState(false)
   const [error, setError]       = useState('')
   const [loading, setLoading]   = useState(false)
-  const { login }               = useAuthStore()
+  const { login, bootstrap, recoverAdmin } = useAuthStore()
   const navigate                = useNavigate()
 
+  useEffect(() => {
+    if (!window.api?.auth?.getSetupStatus) {
+      setSetupChecked(true)
+      return
+    }
+    window.api.auth.getSetupStatus()
+      .then((res) => {
+        if (!res.ok) throw new Error(res.error)
+        setSetupRequired(res.data.setupRequired)
+        setRecoveryAvailable(res.data.recoveryAvailable)
+      })
+      .catch((err) => setError(err.message || 'Could not check administrator setup'))
+      .finally(() => setSetupChecked(true))
+  }, [])
+
   const handleLogin = async () => {
-    if (!username || !pin) { setError('Please enter username and PIN'); return }
+    if (!username.trim()) { setError('Please enter your username'); return }
+    if (!pin) { setError('Please enter your PIN'); return }
     setLoading(true)
     setError('')
     try {
@@ -31,6 +55,40 @@ export default function LoginPage() {
     } finally {
       setLoading(false)
     }
+  }
+
+  const handleBootstrap = async (details) => {
+    setSetupLoading(true)
+    setSetupError('')
+    try {
+      const result = await bootstrap(details)
+      setSetupRequired(false)
+      setSetupRecoveryCode(result.recoveryCode)
+    } catch (err) {
+      setSetupError(err.message)
+    } finally {
+      setSetupLoading(false)
+    }
+  }
+
+  const handleRecovery = async (details) => {
+    setSetupLoading(true)
+    setSetupError('')
+    try {
+      const result = await recoverAdmin(details)
+      setRecoveryAvailable(false)
+      setRecoveryModalOpen(false)
+      setSetupRecoveryCode(result.recoveryCode)
+    } catch (err) {
+      setSetupError(err.message)
+    } finally {
+      setSetupLoading(false)
+    }
+  }
+
+  const continueToAdmin = () => {
+    setSetupRecoveryCode('')
+    navigate('/admin')
   }
 
   return (
@@ -53,12 +111,16 @@ export default function LoginPage() {
           <p style={styles.appSub}>Point of Sale System</p>
         </div>
 
-        {/* Role selector */}
-        <div style={styles.roleGrid}>
-          {ROLES.map(r => (
+        {!setupChecked ? (
+          <p style={{ ...styles.label, textAlign: 'center' }}>Checking secure setup…</p>
+        ) : (
+          <>
+            <div style={styles.roleGrid}>
+              {ROLES.map(r => (
             <button
               key={r.id}
               onClick={() => setRole(r.id)}
+              disabled={setupRequired}
               style={{
                 ...styles.roleBtn,
                 ...(role === r.id ? styles.roleBtnActive : styles.roleBtnIdle),
@@ -68,59 +130,103 @@ export default function LoginPage() {
               <span style={styles.roleLabel}>{r.label}</span>
               <span style={styles.roleDesc}>{r.desc}</span>
             </button>
-          ))}
-        </div>
+              ))}
+            </div>
 
-        {/* Error */}
+            {/* Fields */}
+            <div style={styles.fieldWrap}>
+              <label style={styles.label}>Username</label>
+              <input
+                className="login-glass-input"
+                style={styles.input}
+                type="text"
+                placeholder="Enter username"
+                value={username}
+                onChange={e => setUsername(e.target.value)}
+                disabled={setupRequired}
+                autoComplete="username"
+              />
+            </div>
+
+            <div style={{ ...styles.fieldWrap, marginBottom: '1.5rem' }}>
+              <label style={styles.label}>PIN</label>
+              <input
+                className="login-glass-input"
+                style={styles.input}
+                type="password"
+                placeholder="Enter PIN"
+                value={pin}
+                onChange={e => setPin(e.target.value)}
+                disabled={setupRequired}
+                onKeyDown={e => e.key === 'Enter' && handleLogin()}
+              />
+            </div>
+          </>
+        )}
+
         {error && (
           <div style={styles.errorBox}>
             ⚠ {error}
           </div>
         )}
 
-        {/* Fields */}
-        <div style={styles.fieldWrap}>
-          <label style={styles.label}>Username</label>
-          <input
-            className="login-glass-input"
-            style={styles.input}
-            type="text"
-            placeholder="Enter username"
-            value={username}
-            onChange={e => setUsername(e.target.value)}
-            autoComplete="off"
-          />
-        </div>
-
-        <div style={{ ...styles.fieldWrap, marginBottom: '1.5rem' }}>
-          <label style={styles.label}>PIN</label>
-          <input
-            className="login-glass-input"
-            style={styles.input}
-            type="password"
-            placeholder="Enter PIN"
-            value={pin}
-            onChange={e => setPin(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && handleLogin()}
-          />
-        </div>
-
+        {setupChecked && (
         <button
           style={{ ...styles.signInBtn, opacity: loading ? 0.7 : 1 }}
           onClick={handleLogin}
-          disabled={loading}
+          disabled={loading || setupRequired}
         >
           {loading ? (
-            <>
-              <span style={styles.spinner} /> Signing in…
-            </>
+            <><span style={styles.spinner} /> Signing in…</>
           ) : (
             <>Sign In <span style={{ marginLeft: 6 }}>→</span></>
           )}
         </button>
+        )}
+
+        {setupChecked && recoveryAvailable && role === 'admin' && (
+          <button
+            type="button"
+            onClick={() => {
+              setSetupError('')
+              setRecoveryModalOpen(true)
+            }}
+            style={styles.recoveryLink}
+          >
+            Recover administrator access
+          </button>
+        )}
 
         <p style={styles.footer}>Mwalimu POS · Secure login</p>
       </div>
+
+      {setupChecked && setupRequired && (
+        <AdminAccessModal
+          mode="registration"
+          error={setupError}
+          busy={setupLoading}
+          onSubmit={handleBootstrap}
+        />
+      )}
+      {setupRecoveryCode && (
+        <AdminAccessModal
+          mode="code"
+          recoveryCode={setupRecoveryCode}
+          onContinue={continueToAdmin}
+        />
+      )}
+      {recoveryModalOpen && recoveryAvailable && (
+        <AdminAccessModal
+          mode="recovery"
+          error={setupError}
+          busy={setupLoading}
+          onSubmit={handleRecovery}
+          onClose={() => {
+            setRecoveryModalOpen(false)
+            setSetupError('')
+          }}
+        />
+      )}
 
       <style>{`
         @keyframes loginFadeUp {
@@ -330,6 +436,16 @@ const styles = {
     transition: 'all 0.2s ease',
     boxShadow: '0 4px 16px rgba(232,160,32,0.3)',
     letterSpacing: '0.2px',
+  },
+  recoveryLink: {
+    display: 'block',
+    margin: '0.85rem auto 0',
+    border: 0,
+    background: 'transparent',
+    color: '#f5b93a',
+    fontSize: '0.78rem',
+    fontWeight: 700,
+    cursor: 'pointer',
   },
   spinner: {
     display: 'inline-block',

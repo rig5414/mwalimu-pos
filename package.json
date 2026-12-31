@@ -1,6 +1,6 @@
 {
   "name": "mwalimu-pos",
-  "version": "1.1.8",
+  "version": "1.1.9",
   "description": "Mwalimu Uniforms — Point of Sale & Inventory System",
   "author": "Manasseh Telle",
   "main": "electron/main.js",
@@ -13,11 +13,12 @@
     "build": "vite build && electron-builder",
     "build:win": "vite build && electron-builder --win --publish never",
     "build:linux": "vite build && electron-builder --linux --publish never",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test"
   },
   "dependencies": {
     "@emoji-mart/data": "^1.2.1",
-    "better-sqlite3": "^9.4.3",
+    "better-sqlite3": "^13.2.0",
     "clsx": "^2.1.0",
     "date-fns": "^3.3.1",
     "electron-log": "^5.4.3",
@@ -26,20 +27,20 @@
     "node-thermal-printer": "^4.4.1",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "react-router-dom": "^6.22.0",
+    "react-router-dom": "^7.18.8",
     "recharts": "^3.8.1",
-    "uuid": "^9.0.0",
     "zustand": "^4.5.0"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^4.2.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "autoprefixer": "^10.4.17",
     "concurrently": "^8.2.2",
-    "electron": "^29.1.0",
-    "electron-builder": "^24.13.3",
+    "dotenv": "^9.0.2",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
     "postcss": "^8.4.35",
     "tailwindcss": "^3.4.1",
-    "vite": "^5.1.4",
+    "vite": "^8.4.6",
     "wait-on": "^7.2.0"
   },
   "build": {
@@ -77,5 +78,18 @@
       "shortcutName": "Mwalimu POS",
       "artifactName": "Mwalimu-POS-Setup-${version}.${ext}"
     }
+  },
+  "overrides": {
+    "@electron/rebuild": {
+      "node-gyp": "^13.2.0"
+    },
+    "app-builder-lib": {
+      "semver": "^7.8.6",
+      "tar": "^8.2.3"
+    },
+    "electron-updater": {
+      "semver": "^7.8.6"
+    },
+    "minimatch": "^11.0.31"
   }
 }

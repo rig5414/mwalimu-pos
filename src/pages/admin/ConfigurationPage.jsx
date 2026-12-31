@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useToast } from '../../hooks/useToast'
 import ReceiptPreview from '../../components/pos/ReceiptPreview'
 import AdminPageHeader from '../../components/admin/AdminPageHeader'
@@ -49,12 +49,115 @@ function ComingSoonBadge() {
   )
 }
 
+function getPrinterApiMethod(method) {
+  const apiMethod = window.api?.print?.[method]
+  if (typeof apiMethod !== 'function') {
+    throw new Error(`Printer ${method} bridge method is unavailable. Fully close and reopen Mwalimu POS to reload printer support.`)
+  }
+  return apiMethod
+}
+
+function getPrinterOperationError(error, operation) {
+  const message = error?.message || `Could not ${operation}`
+  if (/No handler registered/i.test(message)) {
+    return `The printer ${operation} handler is not loaded. Fully close and reopen Mwalimu POS to reload printer support.`
+  }
+  return message
+}
+
 export default function ConfigurationPage() {
   const [profile, setProfile] = useState(() => getBusinessProfile())
+  const [printerConfig, setPrinterConfig] = useState({ host: '', port: 9100, paperWidth: 80 })
+  const [printerLoading, setPrinterLoading] = useState(true)
+  const [printerSaving, setPrinterSaving] = useState(false)
+  const [printerChecking, setPrinterChecking] = useState(false)
+  const [printerTesting, setPrinterTesting] = useState(false)
+  const [printerStatus, setPrinterStatus] = useState(null)
+  const [printerStatusMessage, setPrinterStatusMessage] = useState('')
   const toast = useToast()
+
+  useEffect(() => {
+    let active = true
+    async function loadPrinterConfig() {
+      try {
+        const response = await getPrinterApiMethod('getConfig')()
+        if (!response?.ok) throw new Error(response?.error || 'Could not load printer settings')
+        if (active) setPrinterConfig(response.data)
+      } catch (error) {
+        if (active) toast.error(getPrinterOperationError(error, 'load settings'))
+      } finally {
+        if (active) setPrinterLoading(false)
+      }
+    }
+
+    loadPrinterConfig()
+    return () => { active = false }
+  }, [toast])
 
   function updateField(field, value) {
     setProfile((current) => ({ ...current, [field]: value }))
+  }
+
+  function updatePrinterField(field, value) {
+    setPrinterConfig((current) => ({ ...current, [field]: value }))
+    setPrinterStatus(null)
+    setPrinterStatusMessage('')
+  }
+
+  async function handleSavePrinterConfig() {
+    setPrinterSaving(true)
+    try {
+      const response = await getPrinterApiMethod('saveConfig')(printerConfig)
+      if (!response?.ok) throw new Error(response?.error || 'Could not save printer settings')
+      setPrinterConfig(response.data)
+      setPrinterStatus(null)
+      setPrinterStatusMessage('')
+      toast.success('Thermal printer settings saved on this device')
+    } catch (error) {
+      toast.error(getPrinterOperationError(error, 'save settings'))
+    } finally {
+      setPrinterSaving(false)
+    }
+  }
+
+  async function handleCheckPrinter() {
+    setPrinterChecking(true)
+    setPrinterStatus('checking')
+    try {
+      const response = await getPrinterApiMethod('testConnection')(printerConfig)
+      if (!response?.ok) throw new Error(response?.error || 'Could not check the printer connection')
+      if (!response.data.connected) {
+        setPrinterStatus('offline')
+        const message = response.data.message || 'Printer is not reachable with these settings.'
+        setPrinterStatusMessage(message)
+        toast.error(message)
+        return
+      }
+      setPrinterStatus('connected')
+      setPrinterStatusMessage(response.data.message || `Printer reachable at ${response.data.host}:${response.data.port}.`)
+      toast.success('Printer is reachable on the network')
+    } catch (error) {
+      setPrinterStatus('error')
+      const message = getPrinterOperationError(error, 'test connection')
+      setPrinterStatusMessage(message)
+      toast.error(message)
+    } finally {
+      setPrinterChecking(false)
+    }
+  }
+
+  async function handleTestPrint() {
+    setPrinterTesting(true)
+    try {
+      const response = await getPrinterApiMethod('testPage')({ config: printerConfig, businessProfile: profile })
+      if (!response?.ok) throw new Error(response?.error || 'Could not send the test receipt')
+      if (!response.data.printed) throw new Error(response.data.error || 'The printer did not accept the test receipt')
+      toast.success('Test receipt sent to the thermal printer')
+    } catch (error) {
+      toast.error(getPrinterOperationError(error, 'print a test receipt'))
+    } finally {
+      setPrinterTesting(false)
+    }
   }
 
   function handleSave(event) {
@@ -89,7 +192,7 @@ export default function ConfigurationPage() {
       <AdminPageHeader
         eyebrow="Admin tools"
         title="Configuration"
-        subtitle="Manage business details used on receipts and review planned device and sync settings."
+        subtitle="Manage receipt details, configure this device's thermal printer, and review planned sync settings."
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,24rem)] gap-5">
@@ -157,21 +260,93 @@ export default function ConfigurationPage() {
               <span className="text-2xl" aria-hidden="true">🖨️</span>
               <div>
                 <h2 className="font-head font-bold text-base text-white">Printer setup</h2>
-                <p className="text-xs mt-1" style={{ color: posTheme.textMuted }}>Thermal and receipt printer controls</p>
+                <p className="text-xs mt-1" style={{ color: posTheme.textMuted }}>Network ESC/POS thermal printer</p>
               </div>
             </div>
-            <ComingSoonBadge />
           </div>
-          <p className="text-sm leading-relaxed" style={{ color: posTheme.textSecondary }}>
-            Printer selection, connection details, paper width, and test-print controls will be configurable here.
-            Existing environment-based thermal printing remains unchanged for now.
+          <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_8rem_9rem] gap-3">
+            <label className="block">
+              <span className="block text-xs font-semibold mb-1.5" style={{ color: posTheme.textSecondary }}>Printer IP / hostname</span>
+              <input
+                type="text"
+                value={printerConfig.host}
+                onChange={(event) => updatePrinterField('host', event.target.value)}
+                placeholder="e.g. 192.168.1.50"
+                autoComplete="off"
+                disabled={printerLoading || printerSaving}
+                className="input w-full px-3 py-2.5 rounded-lg text-sm"
+              />
+            </label>
+            <label className="block">
+              <span className="block text-xs font-semibold mb-1.5" style={{ color: posTheme.textSecondary }}>TCP port</span>
+              <input
+                type="number"
+                min="1"
+                max="65535"
+                step="1"
+                value={printerConfig.port}
+                onChange={(event) => updatePrinterField('port', event.target.value)}
+                disabled={printerLoading || printerSaving}
+                className="input w-full px-3 py-2.5 rounded-lg text-sm"
+              />
+            </label>
+            <label className="block">
+              <span className="block text-xs font-semibold mb-1.5" style={{ color: posTheme.textSecondary }}>Paper width</span>
+              <select
+                value={printerConfig.paperWidth}
+                onChange={(event) => updatePrinterField('paperWidth', event.target.value)}
+                disabled={printerLoading || printerSaving}
+                className="pos-glass-select w-full px-3 py-2.5 rounded-lg text-sm"
+              >
+                <option value="58">58 mm</option>
+                <option value="80">80 mm</option>
+              </select>
+            </label>
+          </div>
+          <p className="text-xs leading-relaxed mt-3" style={{ color: posTheme.textMuted }}>
+            Connect the printer to the router by Ethernet and this tablet to the same local network over Wi-Fi.
+            Use the printer&apos;s IP and its RAW/ESC-POS TCP port (usually 9100). Guest Wi-Fi or client isolation can block access;
+            a USB-only printer needs a router or print server that shares it over the network.
           </p>
+          {printerStatus && (
+            <p
+              className="text-xs mt-3"
+              role="status"
+              style={{
+                color: printerStatus === 'connected'
+                  ? posTheme.successText
+                  : printerStatus === 'offline' || printerStatus === 'error'
+                    ? posTheme.dangerText
+                    : posTheme.textSecondary,
+              }}
+            >
+              {printerStatus === 'checking' ? 'Checking printer connection…' : printerStatusMessage}
+            </p>
+          )}
           <div className="flex flex-wrap gap-3 mt-5">
-            <button type="button" disabled className="pos-btn-gold px-4 py-2.5 rounded-xl text-sm font-bold opacity-50 cursor-not-allowed">
-              Configure printer
+            <button
+              type="button"
+              onClick={handleSavePrinterConfig}
+              disabled={printerLoading || printerSaving}
+              className="pos-btn-gold px-4 py-2.5 rounded-xl text-sm font-bold disabled:opacity-50"
+            >
+              {printerSaving ? 'Saving…' : 'Save printer settings'}
             </button>
-            <button type="button" disabled className="pos-btn-ghost px-4 py-2.5 rounded-xl text-sm opacity-50 cursor-not-allowed">
-              Test print
+            <button
+              type="button"
+              onClick={handleCheckPrinter}
+              disabled={printerLoading || printerSaving || printerChecking || !printerConfig.host.trim()}
+              className="pos-btn-ghost px-4 py-2.5 rounded-xl text-sm disabled:opacity-50"
+            >
+              {printerChecking ? 'Checking…' : 'Test connection'}
+            </button>
+            <button
+              type="button"
+              onClick={handleTestPrint}
+              disabled={printerLoading || printerSaving || printerTesting || !printerConfig.host.trim()}
+              className="pos-btn-ghost px-4 py-2.5 rounded-xl text-sm disabled:opacity-50"
+            >
+              {printerTesting ? 'Printing…' : 'Print test receipt'}
             </button>
           </div>
         </section>

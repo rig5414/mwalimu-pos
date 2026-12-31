@@ -1,9 +1,9 @@
 /**
  * Category tree helpers — seeding, migration, UUID normalization, path resolution.
- * All new category/product IDs use uuid v4 for multi-environment sync safety.
+ * All new category/product IDs use UUID v4 for multi-environment sync safety.
  */
 
-const { v4: uuidv4 } = require('uuid')
+const { randomUUID: uuidv4 } = require('crypto')
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 

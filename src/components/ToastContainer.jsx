@@ -19,7 +19,12 @@ export default function ToastContainer() {
   const removeToast = useToastStore((s) => s.remove)
 
   return (
-    <div className="fixed bottom-6 right-6 z-50 space-y-2 max-w-sm w-full">
+    <div
+      className="fixed bottom-6 right-6 space-y-2 max-w-sm w-full"
+      style={{ zIndex: 100 }}
+      aria-live="polite"
+      aria-atomic="false"
+    >
       {toasts.map((toast) => (
         <div
           key={toast.id}

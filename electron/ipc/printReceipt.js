@@ -6,6 +6,103 @@
 
 const { printer: ThermalPrinter, types: PrinterTypes, characterSet: CharacterSet, breakLine: BreakLine } =
   require('node-thermal-printer')
+const net = require('net')
+
+const DEFAULT_PRINTER_CONFIG = Object.freeze({ host: '', port: 9100, paperWidth: 80 })
+
+function normalizePrinterConfig(value) {
+  const host = String(value?.host || '').trim().replace(/^\[|\]$/g, '')
+  const port = Number(value?.port ?? DEFAULT_PRINTER_CONFIG.port)
+  const paperWidth = Number(value?.paperWidth ?? DEFAULT_PRINTER_CONFIG.paperWidth)
+  const hostname = host.endsWith('.') ? host.slice(0, -1) : host
+  const labels = hostname.split('.')
+  const validHostname =
+    hostname.length <= 253 &&
+    labels.every((label) => label.length > 0 && label.length <= 63 && /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(label)) &&
+    !/^\d+(?:\.\d+){3}$/.test(host)
+
+  if (!host || net.isIP(host) === 6 || (net.isIP(host) !== 4 && !validHostname)) {
+    throw new Error('Enter a valid printer IP address or hostname')
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Printer port must be a number from 1 to 65535')
+  }
+  if (paperWidth !== 58 && paperWidth !== 80) {
+    throw new Error('Paper width must be 58mm or 80mm')
+  }
+
+  return { host, port, paperWidth }
+}
+
+function getPrinterInterface(config) {
+  return `tcp://${config.host}:${config.port}`
+}
+
+function createThermalPrinter(config) {
+  return new ThermalPrinter({
+    type: PrinterTypes.EPSON,
+    interface: getPrinterInterface(config),
+    characterSet: CharacterSet.PC852_LATIN2,
+    removeSpecialCharacters: true,
+    lineCharacter: '-',
+    breakLine: BreakLine.WORD,
+    width: config.paperWidth === 58 ? 32 : 42,
+    options: { timeout: 4000 },
+  })
+}
+
+function describePrinterConnectionError(code, config) {
+  const endpoint = `${config.host}:${config.port}`
+  switch (code) {
+    case 'ECONNREFUSED':
+      return `Connection to ${endpoint} was refused. Verify the port and enable the printer's RAW/ESC-POS network service.`
+    case 'ETIMEDOUT':
+      return `No response from ${endpoint} within 4 seconds. Check printer power, IP address, local network, and Wi-Fi client isolation.`
+    case 'ENOTFOUND':
+    case 'EAI_AGAIN':
+      return `Could not resolve printer hostname "${config.host}". Enter its current IP address or check local DNS.`
+    case 'EHOSTUNREACH':
+    case 'EHOSTDOWN':
+      return `The network reports that ${config.host} is unreachable. Check the printer IP, subnet, and router connection.`
+    case 'ENETUNREACH':
+      return `This device has no network route to ${config.host}. Check its Wi-Fi/Ethernet connection and network configuration.`
+    case 'EACCES':
+    case 'EPERM':
+      return `The operating system blocked the connection to ${endpoint}. Check firewall or network permissions.`
+    default:
+      return `Could not connect to ${endpoint}${code ? ` (${code})` : ''}. Check the printer and network settings.`
+  }
+}
+
+function checkThermalPrinter(value) {
+  const config = normalizePrinterConfig(value)
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: config.host, port: config.port })
+    let settled = false
+    const finish = (result) => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolve(result)
+    }
+
+    socket.setTimeout(4000)
+    socket.once('connect', () => finish({
+      connected: true,
+      message: `TCP connection to ${config.host}:${config.port} succeeded.`,
+    }))
+    socket.once('timeout', () => finish({
+      connected: false,
+      code: 'ETIMEDOUT',
+      message: describePrinterConnectionError('ETIMEDOUT', config),
+    }))
+    socket.once('error', (error) => finish({
+      connected: false,
+      code: error.code || 'NETWORK_ERROR',
+      message: describePrinterConnectionError(error.code, config),
+    }))
+  })
+}
 
 function formatNairobi(value) {
   let date
@@ -49,23 +146,27 @@ function normalizeItems(items) {
  * @param {object} receiptData — same shape as renderer receipt (receipt_no, items, total, customerName, method, …)
  * @returns {Promise<{ printed: boolean, simulated: boolean, error?: string }>}
  */
-async function printThermalReceipt(receiptData) {
-  const iface = process.env.MWALIMU_THERMAL_INTERFACE || ''
+async function printThermalReceipt(receiptData, config) {
+  const iface = config?.host
+    ? getPrinterInterface(normalizePrinterConfig(config))
+    : process.env.MWALIMU_THERMAL_INTERFACE || ''
   if (!iface.trim()) {
     return { printed: false, simulated: true, error: 'MWALIMU_THERMAL_INTERFACE not set' }
   }
 
   let printer
   try {
-    printer = new ThermalPrinter({
-      type: PrinterTypes.EPSON,
-      interface: iface,
-      characterSet: CharacterSet.PC852_LATIN2,
-      removeSpecialCharacters: true,
-      lineCharacter: '-',
-      breakLine: BreakLine.WORD,
-      width: 42,
-    })
+    printer = config?.host
+      ? createThermalPrinter(normalizePrinterConfig(config))
+      : new ThermalPrinter({
+          type: PrinterTypes.EPSON,
+          interface: iface,
+          characterSet: CharacterSet.PC852_LATIN2,
+          removeSpecialCharacters: true,
+          lineCharacter: '-',
+          breakLine: BreakLine.WORD,
+          width: 42,
+        })
   } catch (e) {
     return { printed: false, simulated: true, error: e.message }
   }
@@ -135,4 +236,10 @@ async function printThermalReceipt(receiptData) {
   }
 }
 
-module.exports = { printThermalReceipt }
+module.exports = {
+  DEFAULT_PRINTER_CONFIG,
+  checkThermalPrinter,
+  describePrinterConnectionError,
+  normalizePrinterConfig,
+  printThermalReceipt,
+}

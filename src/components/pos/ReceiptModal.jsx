@@ -20,17 +20,25 @@ export default function ReceiptModal({ sale, onClose }) {
       created_at: sale.created_at,
       businessProfile: getBusinessProfile(),
     }
-    if (window.api?.print?.receipt) {
-      const res = await window.api.print.receipt(payload)
-      if (res?.ok && res.data) {
-        const { printed, simulated, error } = res.data
-        if (printed) toast.success('Sent to thermal printer')
-        else if (simulated)
-          toast.info(
-            error ? `Simulation: ${error}` : 'Simulation mode — set MWALIMU_THERMAL_INTERFACE for hardware'
-          )
-      } else if (res && !res.ok) toast.error(res.error || 'Print failed')
+    if (typeof window.api?.print?.receipt === 'function') {
+      try {
+        const response = await window.api.print.receipt(payload)
+        if (response?.ok && response.data?.printed) {
+          toast.success('Receipt sent to the thermal printer')
+          return
+        }
+
+        const reason = response?.ok
+          ? response.data?.error || 'The printer did not confirm the receipt.'
+          : response?.error || 'The app could not communicate with the printer.'
+        toast.error(`Thermal printing failed: ${reason} Opening the system print dialog as a fallback.`)
+      } catch (error) {
+        toast.error(`Thermal printing failed: ${error.message || 'Unknown printer error.'} Opening the system print dialog as a fallback.`)
+      }
+    } else {
+      toast.error('Thermal printer support is unavailable in this app session. Opening the system print dialog as a fallback.')
     }
+
     window.print()
   }
 

@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useCartStore } from '../../store/cartStore'
-import { useAuthStore } from '../../store/authStore'
 import { useDisplayModeStore } from '../../store/displayModeStore'
 import { useToast } from '../../hooks/useToast'
 import { useIconDisplay } from '../../hooks/useIconDisplay'
@@ -42,7 +41,6 @@ export default function POSPage() {
   const [favoriteIds, setFavoriteIds]   = useState(() => new Set())
   const [favoritesRows, setFavoritesRows] = useState([])
 
-  const user       = useAuthStore((s) => s.user)
   const addItem    = useCartStore((s) => s.addItem)
   const mode       = useDisplayModeStore((s) => s.mode)
   const toggleMode = useDisplayModeStore((s) => s.toggleMode)
@@ -340,7 +338,7 @@ export default function POSPage() {
       <CartPanel onCheckout={() => setShowPayment(true)} />
 
       {showPayment && (
-        <PaymentModal onClose={() => setShowPayment(false)} onComplete={handlePaymentComplete} userId={user?.id} />
+        <PaymentModal onClose={() => setShowPayment(false)} onComplete={handlePaymentComplete} />
       )}
       {completedSale && <ReceiptModal sale={completedSale} onClose={() => setCompletedSale(null)} />}
 

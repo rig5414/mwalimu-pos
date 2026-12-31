@@ -78,17 +78,17 @@ export default function ReceiptPreview({
                   <p className={`text-[10px] ${monochrome ? 'text-black' : 'text-gray-400'}`}>
                     {item.color}
                     {item.color && item.size ? ' · ' : ''}
-                    {item.size ? `Sz ${item.size}` : ''}
+                    {item.size ? `Size ${item.size}` : ''}
                   </p>
                 )}
-                <p className={`text-[10px] ${monochrome ? 'text-black' : 'text-gray-400'}`}>
+                {/*<p className={`text-[10px] ${monochrome ? 'text-black' : 'text-gray-400'}`}>
                   {item.listUnit != null ? 'Agreed' : 'Recorded'} @ KSH. {item.unit.toLocaleString()}
                 </p>
                 {item.listUnit != null && Number(item.listUnit) > item.unit && (
                   <p className={`text-[10px] ${monochrome ? 'text-black' : 'text-gray-400'}`}>
                     List @ KSH. {Number(item.listUnit).toLocaleString()}
                   </p>
-                )}
+                )} */}
               </td>
               <td className="py-2 text-center font-bold">{item.qty}</td>
               <td className="py-2 text-right font-bold">KSH. {item.line.toLocaleString()}</td>
@@ -110,12 +110,12 @@ export default function ReceiptPreview({
           <span className={monochrome ? 'text-black' : 'text-gray-500'}>Subtotal</span>
           <span>KSH. {Math.max(0, subtotal).toLocaleString()}</span>
         </div>
-        {hasPricingSnapshots && discountTotal > 0 && (
+        {/* {hasPricingSnapshots && discountTotal > 0 && (
           <div className="flex justify-between">
             <span className={monochrome ? 'text-black' : 'text-gray-500'}>Negotiated discount</span>
             <span>− KSH. {discountTotal.toLocaleString()}</span>
           </div>
-        )}
+        )} */}
         <div className="flex justify-between">
           <span className={monochrome ? 'text-black' : 'text-gray-500'}>Tax</span>
           <span>KSH. {tax.toLocaleString()}</span>
